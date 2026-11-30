@@ -374,7 +374,9 @@ async function runTriggerOnPage(page, trigger) {
   await page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: 25000 }).catch(() => {});
   await page.waitForTimeout(1500);
 
-  if (/\/ap\/signin|\/signin/i.test(page.url())) throw new Error('Amazon richiede un nuovo accesso; nessun ordine inviato.');
+  if (/\/ap\/signin|\/signin|\/ap\/mfa|\/ap\/cvf/i.test(page.url())) {
+    throw new Error(`Al checkout Amazon chiede di confermare la password; nessun ordine inviato. Premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e conferma la password (spunta "Resta connesso").`);
+  }
   if (amazonMarketplaceFromUrl(page.url()) !== trigger.marketplaceHost) throw new Error('Checkout fuori dal marketplace indicato dall’avviso Keepa; ordine non inviato.');
   const summaryText = normalizeText(await page.locator('body').innerText().catch(() => ''));
   // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, ASIN nell'HTML o titolo del prodotto.
