@@ -123,7 +123,7 @@ export function amazonBaseUrl(marketplaceHost = settings.amazonHost) {
 
 export function extractMarketplaceMinor(value, currency) {
   const text = String(value || '');
-  const symbol = currency === 'PLN' ? '(?:zł|PLN)' : currency === 'SEK' ? '(?:kr|SEK)' : '€';
+  const symbol = currency === 'PLN' ? '(?:zł|PLN)' : currency === 'SEK' ? '(?:kr|SEK)' : '(?:€|EUR)';
   // L'importo deve iniziare con una cifra: "€18.47" non va letto come " " + "€".
   const amountPattern = String.raw`(\d[\d\s\u00a0.,]*)`;
   const before = text.match(new RegExp(`${symbol}\\s*${amountPattern}`, 'i'));

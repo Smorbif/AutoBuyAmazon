@@ -304,7 +304,19 @@ async function getCheckoutTotalCents(page, currency) {
     }
     return best ? best.rest : '';
   }, ORDER_TOTAL_LABEL.source).catch(() => '');
-  return afterLabel ? extractMarketplaceMinor(afterLabel, currency) : null;
+  if (afterLabel) return extractMarketplaceMinor(afterLabel, currency);
+  // Ultimo tentativo: riga che contiene solo "Totale:"/"Total:" seguita da un importo.
+  const bareTotal = await page.evaluate(() => {
+    let best = '';
+    for (const element of document.querySelectorAll('tr, li, .a-row, div')) {
+      const text = (element.innerText || '').trim();
+      if (text.length > 60) continue;
+      const match = text.match(/^(?:totale|total|gesamt|totaal|razem|summa)\s*:?\s*\n?\s*(.+)$/i);
+      if (match && /\d/.test(match[1])) best = match[1];
+    }
+    return best;
+  }).catch(() => '');
+  return bareTotal ? extractMarketplaceMinor(bareTotal, currency) : null;
 }
 
 async function ensureSingleTargetInCart(page, trigger) {
@@ -315,12 +327,37 @@ async function ensureSingleTargetInCart(page, trigger) {
   if (!(await targetLink.count().catch(() => 0))) throw new Error('Non riesco a verificare che l’unico articolo nel carrello sia l’ASIN richiesto.');
 }
 
+const DEBUG_DIR_NAME = 'debug';
+const DEBUG_FILE = /^[A-Za-z0-9._-]{1,200}\.png$/;
+
+async function saveDebugScreenshot(page, notificationId) {
+  try {
+    if (page.isClosed() || /^about:blank$/.test(page.url())) return null;
+    const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
+    await mkdir(dir, { recursive: true });
+    const name = `${String(notificationId).replace(/[^A-Za-z0-9._-]/g, '_')}.png`;
+    await page.screenshot({ path: path.join(dir, name), fullPage: true, timeout: 15000 });
+    // Tiene solo le 30 schermate più recenti.
+    const { readdir, stat, unlink } = await import('node:fs/promises');
+    const files = await Promise.all((await readdir(dir)).filter((file) => DEBUG_FILE.test(file))
+      .map(async (file) => ({ file, time: (await stat(path.join(dir, file))).mtimeMs })));
+    for (const { file } of files.sort((a, b) => b.time - a.time).slice(30)) await unlink(path.join(dir, file)).catch(() => {});
+    return name;
+  } catch {
+    return null;
+  }
+}
+
 async function runTrigger(trigger) {
   const browserContext = await getContext();
   // Ogni avviso usa una scheda nuova, chiusa alla fine: il bot torna in attesa senza pagine Amazon aperte.
   const page = await browserContext.newPage();
   try {
     return await runTriggerOnPage(page, trigger);
+  } catch (error) {
+    // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
+    error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
+    throw error;
   } finally {
     await page.close().catch(() => {});
   }
@@ -725,6 +762,19 @@ const server = http.createServer(async (request, response) => {
     monitorChild.kill();
     return sendJson(response, 200, { status: 'stopping' });
   }
+  const debugMatch = request.method === 'GET' && url.pathname.match(/^\/debug\/([^/]+)$/);
+  if (debugMatch) {
+    const name = decodeURIComponent(debugMatch[1]);
+    if (!DEBUG_FILE.test(name)) return sendJson(response, 400, { error: 'Nome file non valido.' });
+    try {
+      const content = await readFile(path.join(settings.dataDir, DEBUG_DIR_NAME, name));
+      response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+      response.end(content);
+    } catch {
+      sendJson(response, 404, { error: 'Schermata non disponibile.' });
+    }
+    return;
+  }
   if (request.method === 'GET' && url.pathname === '/health') {
     return sendJson(response, 200, { status: 'ready', autoBuy: settings.autoBuy, marketplace: settings.amazonHost });
   }
@@ -775,7 +825,7 @@ const server = http.createServer(async (request, response) => {
       if (outcome) logActivity(outcome[0], outcome[1]);
       console.log(`[${trigger.notificationId}] ${result.status}`);
     } catch (error) {
-      journal[trigger.notificationId] = { ...journal[trigger.notificationId], status: 'stopped', error: error.message, productTitle: trigger.productTitle || '', ...(trigger.offerCents ? { offerCents: trigger.offerCents } : {}), finishedAt: new Date().toISOString() };
+      journal[trigger.notificationId] = { ...journal[trigger.notificationId], status: 'stopped', error: error.message, debugImage: error.debugImage || null, productTitle: trigger.productTitle || '', ...(trigger.offerCents ? { offerCents: trigger.offerCents } : {}), finishedAt: new Date().toISOString() };
       logActivity('warning', `Avviso ${trigger.asin} su ${market} non acquistato: ${error.message}`);
       console.error(`[${trigger.notificationId}] Fermato: ${error.message}`);
     }

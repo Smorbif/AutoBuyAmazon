@@ -63,3 +63,5 @@ button:disabled{opacity:.56;cursor:wait;transform:none!important;box-shadow:none
 .status-ordered .event-state,.status-payment_declined .event-state{background:#2f9b6f;color:#fff}
 .status-ordered .price-item,.status-payment_declined .price-item{background:#e0f1e8}
 .event-note{font-size:10px;line-height:1.45;color:#2b6f52;background:#e0f1e8;border-radius:6px;padding:6px 8px}
+
+.event-links{display:flex;gap:14px;flex-wrap:wrap}
