@@ -270,13 +270,22 @@ function renderEvents(events) {
         : 'Order created on Amazon. The automatic payment was declined: complete it manually from Returns & Orders.'));
     }
     if (event.error) card.append(element('div', 'event-reason', event.error));
+    const links = element('div', 'event-links');
+    if (event.debugImage) {
+      const shot = element('a', 'event-link', it ? 'Vedi schermata ↗' : 'View screenshot ↗');
+      shot.href = `/debug/${encodeURIComponent(event.debugImage)}`;
+      shot.target = '_blank';
+      shot.rel = 'noopener';
+      links.append(shot);
+    }
     if (event.asin && event.marketplaceHost) {
       const link = element('a', 'event-link', it ? 'Apri su Amazon ↗' : 'Open on Amazon ↗');
       link.href = `https://${event.marketplaceHost}/dp/${event.asin}`;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      card.append(link);
+      links.append(link);
     }
+    if (links.childElementCount) card.append(links);
     return card;
   }));
 }
