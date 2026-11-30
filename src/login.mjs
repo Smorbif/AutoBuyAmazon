@@ -3,7 +3,7 @@ import { settings, amazonBaseUrl, normalizeAmazonMarketplaceHost, recordAmazonMa
 
 // Marketplace su cui fare l'accesso: argomento da riga di comando, altrimenti quello principale.
 const loginHost = normalizeAmazonMarketplaceHost(process.argv[2]) || settings.amazonHost;
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import readline from 'node:readline/promises';
 
 await mkdir(settings.profileDir, { recursive: true });
@@ -26,16 +26,44 @@ context.once('close', () => {
   resolveClosed();
 });
 
+// Per rinnovare anche l'accesso valido per il checkout si apre la pagina "Accesso e sicurezza":
+// Amazon chiede la password se l'ultima conferma è troppo vecchia. La finestra si chiude solo
+// quando quella pagina è stata raggiunta, non appena compare il saluto in alto.
+const SECURITY_URL = `${amazonBaseUrl(loginHost)}/gp/css/account/info/view.html?ie=UTF8`;
+const AUTH_PATH = /\/ap\/(?:signin|mfa|cvf|challenge|accountfixup|forgotpassword|dcq)|\/ax\/claim|\/ap\/uedata|\/errors\/validateCaptcha/i;
+const SECURITY_PATH = /\/ap\/cnep|\/gp\/css\/account\/info|\/ax\/account\/manage|\/account\/(?:info|security)/i;
+let securityRedirects = 0;
+
+async function readStoredName() {
+  try {
+    return JSON.parse(await readFile(`${settings.dataDir}/amazon-account.json`, 'utf8')).displayName || '';
+  } catch {
+    return '';
+  }
+}
+
 async function detectAmazonAccount() {
   if (done || checking || browserClosed || page.isClosed()) return false;
   checking = true;
   try {
-    const greeting = await page.locator('#nav-link-accountList-nav-line-1').first().innerText({ timeout: 2500 }).catch(() => '');
-    const displayName = greeting.trim()
-      .replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '')
-      .trim();
-    if (!displayName || /^(?:accedi|sign\s*in|account(?:s)?(?:\s|$)|accounts\s*&\s*lists|anmelden|se\s*connecter|iniciar\s*sesi[oó]n)/i.test(displayName)) {
+    const url = page.url();
+    let host = '';
+    try { host = new URL(url).hostname; } catch {}
+    if (host !== loginHost || AUTH_PATH.test(url)) return false; // accesso o verifica in corso
+
+    if (!SECURITY_PATH.test(url)) {
+      // L'utente è altrove (es. home dopo il login): torna alla pagina di sicurezza, al massimo qualche volta.
+      if (securityRedirects < 3 && !/^about:blank$/.test(url)) {
+        securityRedirects += 1;
+        await page.goto(SECURITY_URL, { waitUntil: 'domcontentloaded' }).catch(() => {});
+      }
       return false;
+    }
+
+    const greeting = await page.locator('#nav-link-accountList-nav-line-1').first().innerText({ timeout: 1500 }).catch(() => '');
+    let displayName = greeting.trim().replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '').trim();
+    if (!displayName || /^(?:accedi|sign\s*in|account|anmelden|se\s*connecter|iniciar\s*sesi[oó]n)/i.test(displayName)) {
+      displayName = await readStoredName() || 'account Amazon';
     }
 
     const confirmedAt = new Date().toISOString();
@@ -45,7 +73,8 @@ async function detectAmazonAccount() {
     done = true;
     clearInterval(pollTimer);
     prompt.close();
-    console.log(`Amazon (${loginHost.replace(/^www\./, '')}) collegato all’account: ${displayName}.`);
+    console.log(`Amazon (${loginHost.replace(/^www\./, '')}) collegato all’account ${displayName}, accesso confermato anche per gli acquisti.`);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     await context.close().catch(() => {});
     return true;
   } finally {
@@ -54,16 +83,16 @@ async function detectAmazonAccount() {
 }
 
 try {
-  await page.goto(amazonBaseUrl(loginHost), { waitUntil: 'domcontentloaded' });
+  await page.goto(SECURITY_URL, { waitUntil: 'domcontentloaded' });
 } catch (error) {
   if (!browserClosed) throw error;
 }
 
 if (!browserClosed) {
-  console.log(`Accedi ad Amazon su ${loginHost.replace(/^www\./, '')}, poi premi Conferma per verificare l’account. Se sei già connesso, il rilevamento avviene automaticamente.`);
+  console.log(`Amazon ${loginHost.replace(/^www\./, '')}: se richiesto, inserisci la password (e il codice di verifica) e spunta "Resta connesso". La finestra si chiude da sola quando compare la pagina "Accesso e sicurezza".`);
   pollTimer = setInterval(() => {
     detectAmazonAccount().catch((error) => console.error(`Verifica Amazon: ${error.message}`));
-  }, 1200);
+  }, 1500);
   await detectAmazonAccount();
 }
 
