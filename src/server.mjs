@@ -319,6 +319,39 @@ async function getCheckoutTotalCents(page, currency) {
   return bareTotal ? extractMarketplaceMinor(bareTotal, currency) : null;
 }
 
+const SAVE_FOR_LATER_SELECTOR = [
+  'input[name^="submit.save-for-later"]', '[data-action="save-for-later"] input', '[data-action="save-for-later"] button',
+  '[data-feature-id="save-for-later"] input', 'input[value*="per dopo" i]', 'input[value*="for later" i]',
+  'input[value*="später" i]', 'input[value*="plus tard" i]', 'input[value*="más tarde" i]', 'input[value*="voor later" i]'
+].join(', ');
+
+async function lineHasAsin(line, asin) {
+  const lineAsin = String(await line.getAttribute('data-asin').catch(() => '') || '').toUpperCase();
+  if (lineAsin) return lineAsin === asin;
+  return (await line.locator(`a[href*="${asin}"]`).count().catch(() => 0)) > 0;
+}
+
+// Sposta in "Salva per dopo" gli articoli del carrello per cui shouldMove è vero (nessun articolo viene eliminato).
+async function saveCartItemsForLater(page, shouldMove) {
+  let moved = 0;
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    const lines = page.locator('#sc-active-cart .sc-list-item');
+    const count = await lines.count().catch(() => 0);
+    let target = null;
+    for (let index = 0; index < count; index += 1) {
+      if (await shouldMove(lines.nth(index))) { target = lines.nth(index); break; }
+    }
+    if (!target) break;
+    const button = target.locator(SAVE_FOR_LATER_SELECTOR).first();
+    if (!(await button.count().catch(() => 0))) break;
+    await button.click().catch(() => {});
+    await page.waitForLoadState('domcontentloaded').catch(() => {});
+    await page.waitForTimeout(2000);
+    moved += 1;
+  }
+  return moved;
+}
+
 async function ensureSingleTargetInCart(page, trigger) {
   const lines = page.locator('#sc-active-cart .sc-list-item');
   const count = await lines.count().catch(() => 0);
@@ -357,6 +390,14 @@ async function runTrigger(trigger) {
   } catch (error) {
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
     error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
+    // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
+    if (trigger.addedToCart && !page.isClosed()) {
+      try {
+        await page.goto(`${amazonBaseUrl(trigger.marketplaceHost)}/cart`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        const cleaned = await saveCartItemsForLater(page, (line) => lineHasAsin(line, trigger.asin));
+        if (cleaned) error.message += ' Articolo spostato in "Salva per dopo".';
+      } catch {}
+    }
     throw error;
   } finally {
     await page.close().catch(() => {});
@@ -395,8 +436,15 @@ async function runTriggerOnPage(page, trigger) {
   if (!(await addButton.count().catch(() => 0))) addButton = offer.card.locator('input[name="submit.addToCart"], #add-to-cart-button').first();
   if (!(await addButton.count().catch(() => 0))) throw new Error('Nessun pulsante Aggiungi al carrello riconosciuto dentro l’offerta; nessun ordine eseguito.');
   await addButton.click();
+  trigger.addedToCart = true;
   await page.waitForTimeout(1200);
   await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  // Altri articoli rimasti nel carrello (es. tentativi precedenti): spostati in "Salva per dopo".
+  const movedAway = await saveCartItemsForLater(page, async (line) => !(await lineHasAsin(line, trigger.asin)));
+  if (movedAway) {
+    console.log(`[${trigger.notificationId}] ${movedAway} altri articoli spostati dal carrello in "Salva per dopo".`);
+    await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  }
   await ensureSingleTargetInCart(page, trigger);
 
   const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
