@@ -151,7 +151,8 @@ function tryStartMonitoring(reason) {
 async function getContext() {
   if (!context) {
     context = await chromium.launchPersistentContext(settings.profileDir, {
-      headless: settings.headless,
+      // Su Linux senza schermo (es. VPS senza Xvfb) la finestra non può aprirsi: si ripiega su headless.
+      headless: settings.headless || (process.platform === 'linux' && !process.env.DISPLAY),
       viewport: { width: 1440, height: 1000 }
     });
     context.on('close', () => { context = null; });
@@ -928,6 +929,10 @@ server.listen(settings.port, '127.0.0.1', () => {
   logActivity('success', `Pannello Keepa aperto su http://127.0.0.1:${settings.port}`);
   console.log(`Keepa Amazon buyer in ascolto su http://127.0.0.1:${settings.port}`);
   console.log('Pannello grafico, accessi Telegram/Amazon e monitoraggio disponibili dal browser.');
+  if (settings.headless || (process.platform === 'linux' && !process.env.DISPLAY)) {
+    logActivity('warning', 'Browser in modalità senza finestra (headless): Amazon può chiedere la password al checkout. '
+      + 'Sulla VPS usa lo schermo virtuale (HEADLESS=false e DISPLAY=:99, vedi deploy/install-linux-service.sh).');
+  }
   if (settings.autoStartMonitor) setTimeout(() => tryStartMonitoring('avvio automatico'), 1500);
 });
 
