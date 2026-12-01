@@ -429,7 +429,9 @@ async function runTrigger(trigger) {
   // Ogni avviso usa una scheda nuova, chiusa alla fine: il bot torna in attesa senza pagine Amazon aperte.
   const page = await browserContext.newPage();
   try {
-    return await runTriggerOnPage(page, trigger);
+    const result = await runTriggerOnPage(page, trigger);
+    if (result.status === 'order_unconfirmed') result.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
+    return result;
   } catch (error) {
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
     error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
@@ -529,20 +531,37 @@ async function runTriggerOnPage(page, trigger) {
   }
   if (!(await submit.count().catch(() => 0))) throw new Error('Pulsante finale non riconosciuto; ordine non inviato.');
   await submit.click();
-  await page.waitForLoadState('domcontentloaded').catch(() => {});
-  await page.waitForTimeout(2500);
 
-  const declined = await handleDeclinedPayment(page);
-  if (declined) {
-    console.warn(`[${trigger.notificationId}] Ordine ${declined.orderId || ''} creato ma pagamento rifiutato dalla banca: ${declined.saved ? 'salvato con "completa più tardi"' : 'pulsante "completa più tardi" non trovato'}. Completa o annulla l’ordine su Amazon.`);
-    return { status: 'payment_declined', orderId: declined.orderId, saved: declined.saved, offerCents: offer.cents, finalTotalCents: finalTotal };
+  // Dopo il clic finale Amazon può impiegare parecchi secondi (soprattutto su una VPS lenta):
+  // controlla la pagina ogni secondo, fino a 45 secondi, finché compare la conferma o il pagamento rifiutato.
+  const CONFIRMED_TEXT = /ordine ricevuto|ordine effettuato|order placed|order received|thank you|grazie,? (?:il tuo )?ordine|bestellung (?:aufgegeben|abgeschlossen)|vielen dank|commande (?:passee|confirmee)|\bmerci\b|pedido (?:realizado|confirmado)|\bgracias\b|bestelling geplaatst|\bbedankt\b|zamowienie (?:zlozone|zrealizowane)|dziekujemy|bestallning (?:skickad|bekraftad)|\btack\b/i;
+  const CONFIRMED_URL = /thankyou|thank-you|\/buy\/thankyou|purchase-?confirm|order-?confirm/i;
+  // Pagina "Verify payment" (3-D Secure): la banca può chiedere l'approvazione nella sua app.
+  const VERIFY_TEXT = /verify payment|verifica (?:il )?pagamento|please wait while we process|attendi mentre elaboriamo|zahlung (?:wird )?(?:verifiziert|bestatigen)|verifier (?:le )?paiement|verificar (?:el )?pago|betaling verifi|weryfikacja platnosci|verifiera betalning/i;
+  let deadline = Date.now() + 45000;
+  let verifyNotified = false;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(1000);
+    const declined = await handleDeclinedPayment(page);
+    if (declined) {
+      console.warn(`[${trigger.notificationId}] Ordine ${declined.orderId || ''} creato ma pagamento rifiutato dalla banca: ${declined.saved ? 'salvato con "completa più tardi"' : 'pulsante "completa più tardi" non trovato'}. Completa o annulla l’ordine su Amazon.`);
+      return { status: 'payment_declined', orderId: declined.orderId, saved: declined.saved, offerCents: offer.cents, finalTotalCents: finalTotal };
+    }
+    const url = page.url();
+    const text = normalizeText(await page.locator('body').innerText({ timeout: 2000 }).catch(() => ''));
+    if (!verifyNotified && (VERIFY_TEXT.test(text) || /\/(?:cpe|ap)\/.*(?:3ds|verif|challenge|authenticat)/i.test(url))) {
+      verifyNotified = true;
+      deadline = Math.max(deadline, Date.now() + 180000);
+      logActivity('warning', `Verifica del pagamento in corso per ${trigger.asin}: se la banca lo chiede, approva il pagamento nella sua app entro 3 minuti.`);
+    }
+    if (CONFIRMED_URL.test(url) || (!/\/(?:checkout|gp\/buy\/spc)\//i.test(url) && CONFIRMED_TEXT.test(text))) {
+      const orderId = (url.match(/(?:orderId|purchaseId)=([\d-]+)/i) || text.match(/\b\d{3}-\d{7}-\d{7}\b/) || [])[1] || (text.match(/\b\d{3}-\d{7}-\d{7}\b/) || [''])[0];
+      return { status: 'ordered', orderId: orderId || undefined, offerCents: offer.cents, finalTotalCents: finalTotal };
+    }
   }
-
-  const confirmation = normalizeText(await page.locator('body').innerText().catch(() => ''));
-  if (!/ordine ricevuto|ordine effettuato|order placed|order received|thank you|bestellung (?:aufgegeben|abgeschlossen)|commande (?:passée|confirmée)|pedido (?:realizado|confirmado)|bestelling geplaatst|zam[oó]wienie (?:złożone|zrealizowane)|best[aä]llning (?:skickad|bekr[aä]ftad)/i.test(confirmation)) {
-    throw new Error('Click finale inviato ma conferma ordine non riconosciuta: controlla Amazon prima di ritentare.');
-  }
-  return { status: 'ordered', offerCents: offer.cents, finalTotalCents: finalTotal };
+  // Il clic è stato inviato: l'ordine potrebbe esistere. Non si ritenta.
+  return { status: 'order_unconfirmed', offerCents: offer.cents, finalTotalCents: finalTotal,
+    error: `Clic su "Acquista ora" inviato, ma la conferma non è comparsa in tempo${verifyNotified ? ' (verifica del pagamento della banca non completata)' : ''}: verifica in Amazon > I miei ordini.` };
 }
 
 const DECLINED_TEXT = /bank declined|payment (?:was )?declined|banca ha rifiutato|pagamento (?:è stato )?rifiutato|zahlung (?:wurde )?abgelehnt|bank hat .*abgelehnt|paiement (?:a été )?refus|banque a refus|pago (?:ha sido )?rechazado|banco ha rechazado|betaling (?:is )?geweigerd|płatność (?:została )?odrzucona|betalningen (?:har )?nekats/i;
@@ -912,6 +931,7 @@ const server = http.createServer(async (request, response) => {
       const outcome = {
         dry_run: ['success', `Prova riuscita: ${trigger.asin} su ${market} disponibile a ${price}. Nessun ordine inviato (acquisto automatico disattivato).`],
         ordered: ['success', `Ordine completato: ${trigger.asin} su ${market} a ${price}.`],
+        order_unconfirmed: ['warning', `Ordine ${trigger.asin} su ${market} probabilmente inviato, ma senza conferma: verifica in I miei ordini su Amazon.`],
         payment_declined: ['success', `Ordine ${result.orderId || ''} creato: ${trigger.asin} su ${market} a ${price}. Pagamento da completare a mano su Amazon.`]
       }[result.status];
       if (outcome) logActivity(outcome[0], outcome[1]);

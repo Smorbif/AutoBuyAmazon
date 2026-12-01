@@ -65,3 +65,5 @@ button:disabled{opacity:.56;cursor:wait;transform:none!important;box-shadow:none
 .event-note{font-size:10px;line-height:1.45;color:#2b6f52;background:#e0f1e8;border-radius:6px;padding:6px 8px}
 
 .event-links{display:flex;gap:14px;flex-wrap:wrap}
+.event-card.status-order_unconfirmed{background:#fff9ec;border-color:#f1e2bd;border-left-color:#c9a23a}
+.status-order_unconfirmed .event-state{background:#c9a23a;color:#fff}
