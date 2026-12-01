@@ -57,7 +57,7 @@ const translations = {
     loginWindowOpened: 'Finestra di accesso {source} aperta.', loginWaiting: '{source} è già in attesa: completa il login e premi Conferma, oppure Annulla per ripartire.',
     panelUnavailable: 'Pannello non raggiungibile: {message}', monitoringStarted: 'Monitoraggio Keepa avviato.',
     monitoringStopRequested: 'Arresto del monitoraggio richiesto.', autoBuyEnabled: 'Acquisto automatico abilitato.', autoBuyDisabled: 'Acquisto automatico disattivato.',
-    eventProduct: 'Prodotto', eventWaiting: 'in attesa', eventQueued: 'In coda', eventProcessing: 'In elaborazione', eventDryRun: 'Prova', eventOrdered: 'Ordinato', eventPaymentDeclined: 'Ordine creato · da pagare', eventStopped: 'Fermato'
+    eventProduct: 'Prodotto', eventWaiting: 'in attesa', eventQueued: 'In coda', eventProcessing: 'In elaborazione', eventDryRun: 'Prova', eventOrdered: 'Ordinato', eventPaymentDeclined: 'Ordine creato · da pagare', eventOrderUnconfirmed: 'Ordine inviato · da verificare', eventStopped: 'Fermato'
   },
   en: {
     documentTitle: 'Keepa Buyer — Dashboard', brandSubtitle: 'Amazon Europe · Resale', mainNavigation: 'Main navigation',
@@ -115,7 +115,7 @@ const translations = {
     loginWaiting: '{source} is already waiting: finish sign-in and press Confirm, or Cancel to start over.',
     panelUnavailable: 'Dashboard unavailable: {message}', monitoringStarted: 'Keepa monitoring started.',
     monitoringStopRequested: 'Monitoring stop requested.', autoBuyEnabled: 'Automatic purchasing enabled.', autoBuyDisabled: 'Automatic purchasing disabled.',
-    eventProduct: 'Product', eventWaiting: 'waiting', eventQueued: 'Queued', eventProcessing: 'Processing', eventDryRun: 'Test', eventOrdered: 'Ordered', eventPaymentDeclined: 'Order created · to be paid', eventStopped: 'Stopped'
+    eventProduct: 'Product', eventWaiting: 'waiting', eventQueued: 'Queued', eventProcessing: 'Processing', eventDryRun: 'Test', eventOrdered: 'Ordered', eventPaymentDeclined: 'Order created · to be paid', eventOrderUnconfirmed: 'Order sent · to verify', eventStopped: 'Stopped'
   }
 };
 let currentLanguage = localStorage.getItem('keepa-buyer-language') === 'en' ? 'en' : 'it';
@@ -211,7 +211,7 @@ function formatWhen(iso) {
 
 function eventStatus(status) {
   const labels = {
-    queued: tr('eventQueued'), processing: tr('eventProcessing'), dry_run: tr('eventDryRun'), ordered: tr('eventOrdered'), payment_declined: tr('eventPaymentDeclined'), stopped: tr('eventStopped')
+    queued: tr('eventQueued'), processing: tr('eventProcessing'), dry_run: tr('eventDryRun'), ordered: tr('eventOrdered'), payment_declined: tr('eventPaymentDeclined'), order_unconfirmed: tr('eventOrderUnconfirmed'), stopped: tr('eventStopped')
   };
   return labels[status] || status || tr('eventQueued');
 }
@@ -264,6 +264,7 @@ function renderEvents(events) {
 
     card.append(head, meta);
     if (priceParts.length) card.append(prices);
+    if (event.note) card.append(element('div', 'event-note', event.note));
     if (event.status === 'payment_declined') {
       card.append(element('div', 'event-note', it
         ? 'Ordine creato su Amazon. Il pagamento automatico è stato rifiutato: completalo a mano da Resi e ordini.'
@@ -284,6 +285,20 @@ function renderEvents(events) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       links.append(link);
+    }
+    if (event.id && ['stopped', 'order_unconfirmed'].includes(event.status)) {
+      const mark = element('button', 'event-link event-mark', it ? '✓ Segna come ordinato' : '✓ Mark as ordered');
+      mark.type = 'button';
+      mark.addEventListener('click', async () => {
+        if (!confirm(it ? 'Confermi che questo ordine è stato creato su Amazon?' : 'Confirm this order was created on Amazon?')) return;
+        try {
+          await api(`/api/events/${encodeURIComponent(event.id)}/mark-ordered`, { method: 'POST', body: '{}' });
+          await refresh();
+        } catch (error) {
+          showToast(error.message, true);
+        }
+      });
+      links.append(mark);
     }
     if (links.childElementCount) card.append(links);
     return card;
