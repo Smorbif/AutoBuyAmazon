@@ -151,7 +151,8 @@ function tryStartMonitoring(reason) {
 async function getContext() {
   if (!context) {
     context = await chromium.launchPersistentContext(settings.profileDir, {
-      headless: settings.headless,
+      // Su Linux senza schermo (es. VPS senza Xvfb) la finestra non può aprirsi: si ripiega su headless.
+      headless: settings.headless || (process.platform === 'linux' && !process.env.DISPLAY),
       viewport: { width: 1440, height: 1000 }
     });
     context.on('close', () => { context = null; });
@@ -352,6 +353,48 @@ async function saveCartItemsForLater(page, shouldMove) {
   return moved;
 }
 
+// Riporta a 1 la quantità dell'articolo nel carrello (es. se era già presente da un tentativo precedente).
+async function readLineQuantity(line) {
+  const select = line.locator('select[name="quantity"], select[name^="quantity"]').first();
+  if (await select.count().catch(() => 0)) return Number(await select.inputValue().catch(() => '1')) || 1;
+  const box = line.locator('input[name="quantityBox"], input[name^="quantity"]').first();
+  if (await box.count().catch(() => 0)) return Number(await box.inputValue().catch(() => '1')) || 1;
+  const stepper = line.locator('[data-a-selector="value"], .sc-quantity-stepper [aria-valuenow], [data-a-selector="inner-value"]').first();
+  if (await stepper.count().catch(() => 0)) {
+    const value = await stepper.getAttribute('aria-valuenow').catch(() => null) || await stepper.innerText().catch(() => '1');
+    return Number(String(value).replace(/\D/g, '')) || 1;
+  }
+  return 1;
+}
+
+async function setTargetQuantityToOne(page, trigger) {
+  const line = page.locator('#sc-active-cart .sc-list-item').first();
+  let quantity = await readLineQuantity(line);
+  if (quantity <= 1) return false;
+  const select = line.locator('select[name="quantity"], select[name^="quantity"]').first();
+  if (await select.count().catch(() => 0)) {
+    await select.selectOption('1').catch(() => {});
+  } else {
+    const box = line.locator('input[name="quantityBox"]').first();
+    if (await box.count().catch(() => 0)) {
+      await box.fill('1').catch(() => {});
+      await line.locator('[data-action="update"] input, input[value*="aggiorna" i], input[value*="update" i]').first().click().catch(() => {});
+    } else {
+      const decrement = line.locator('[data-a-selector="decrement"], [data-action="a-stepper-decrement"], button[aria-label*="diminuisci" i], button[aria-label*="decrease" i]').first();
+      for (let step = 0; step < quantity - 1 && (await decrement.count().catch(() => 0)); step += 1) {
+        await decrement.click().catch(() => {});
+        await page.waitForTimeout(1200);
+      }
+    }
+  }
+  await page.waitForTimeout(2500);
+  await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+  quantity = await readLineQuantity(page.locator('#sc-active-cart .sc-list-item').first());
+  if (quantity > 1) throw new Error(`Nel carrello ci sono ${quantity} pezzi dell'articolo e non riesco a riportarli a 1; fermo prima del checkout.`);
+  console.log(`[${trigger.notificationId}] Quantità nel carrello riportata a 1.`);
+  return true;
+}
+
 async function ensureSingleTargetInCart(page, trigger) {
   const lines = page.locator('#sc-active-cart .sc-list-item');
   const count = await lines.count().catch(() => 0);
@@ -446,6 +489,7 @@ async function runTriggerOnPage(page, trigger) {
     await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
   }
   await ensureSingleTargetInCart(page, trigger);
+  await setTargetQuantityToOne(page, trigger);
 
   const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
   if (cartTotal === null) throw new Error('Totale carrello non riconoscibile; fermo prima del checkout.');
@@ -885,6 +929,10 @@ server.listen(settings.port, '127.0.0.1', () => {
   logActivity('success', `Pannello Keepa aperto su http://127.0.0.1:${settings.port}`);
   console.log(`Keepa Amazon buyer in ascolto su http://127.0.0.1:${settings.port}`);
   console.log('Pannello grafico, accessi Telegram/Amazon e monitoraggio disponibili dal browser.');
+  if (settings.headless || (process.platform === 'linux' && !process.env.DISPLAY)) {
+    logActivity('warning', 'Browser in modalità senza finestra (headless): Amazon può chiedere la password al checkout. '
+      + 'Sulla VPS usa lo schermo virtuale (HEADLESS=false e DISPLAY=:99, vedi deploy/install-linux-service.sh).');
+  }
   if (settings.autoStartMonitor) setTimeout(() => tryStartMonitoring('avvio automatico'), 1500);
 });
 
