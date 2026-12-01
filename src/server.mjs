@@ -430,7 +430,6 @@ async function runTrigger(trigger) {
   const page = await browserContext.newPage();
   try {
     const result = await runTriggerOnPage(page, trigger);
-    if (result.status === 'order_unconfirmed') result.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
     return result;
   } catch (error) {
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
@@ -559,9 +558,30 @@ async function runTriggerOnPage(page, trigger) {
       return { status: 'ordered', orderId: orderId || undefined, offerCents: offer.cents, finalTotalCents: finalTotal };
     }
   }
-  // Il clic è stato inviato: l'ordine potrebbe esistere. Non si ritenta.
-  return { status: 'order_unconfirmed', offerCents: offer.cents, finalTotalCents: finalTotal,
+  // Il clic è stato inviato: l'ordine potrebbe esistere. Lo cerca in "I miei ordini" prima di decidere.
+  const unconfirmedShot = await saveDebugScreenshot(page, trigger.notificationId);
+  if (await orderInHistory(page, trigger)) {
+    logActivity('success', `Ordine di ${trigger.asin} trovato in "I miei ordini" su ${trigger.marketplaceHost.replace(/^www\./, '')}.`);
+    return { status: 'ordered', offerCents: offer.cents, finalTotalCents: finalTotal, debugImage: unconfirmedShot,
+      note: 'Conferma letta da "I miei ordini".' };
+  }
+  return { status: 'order_unconfirmed', debugImage: unconfirmedShot, offerCents: offer.cents, finalTotalCents: finalTotal,
     error: `Clic su "Acquista ora" inviato, ma la conferma non è comparsa in tempo${verifyNotified ? ' (verifica del pagamento della banca non completata)' : ''}: verifica in Amazon > I miei ordini.` };
+}
+
+// Cerca l'ASIN tra gli ordini più recenti dell'account (pagina "I miei ordini").
+async function orderInHistory(page, trigger) {
+  try {
+    await page.goto(`${amazonBaseUrl(trigger.marketplaceHost)}/gp/css/order-history?ref_=nav_orders_first`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.waitForTimeout(2500);
+    if (/\/ap\/signin/i.test(page.url())) return false;
+    const links = await page.locator(`a[href*="/dp/${trigger.asin}"], a[href*="/gp/product/${trigger.asin}"], a[href*="${trigger.asin}"]`).count().catch(() => 0);
+    if (links > 0) return true;
+    const html = await page.content().catch(() => '');
+    return html.includes(trigger.asin);
+  } catch {
+    return false;
+  }
 }
 
 const DECLINED_TEXT = /bank declined|payment (?:was )?declined|banca ha rifiutato|pagamento (?:è stato )?rifiutato|zahlung (?:wurde )?abgelehnt|bank hat .*abgelehnt|paiement (?:a été )?refus|banque a refus|pago (?:ha sido )?rechazado|banco ha rechazado|betaling (?:is )?geweigerd|płatność (?:została )?odrzucona|betalningen (?:har )?nekats/i;
@@ -809,7 +829,7 @@ const server = http.createServer(async (request, response) => {
       amazonMarketplaces: await amazonMarketplacesView(),
       config: configView(),
       activity: activityLog.slice(-60),
-      events: Object.values(journal).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 12)
+      events: Object.entries(journal).map(([id, event]) => ({ ...event, id })).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 12)
     });
   }
   if (request.method === 'POST' && url.pathname === '/api/config') {
@@ -888,6 +908,16 @@ const server = http.createServer(async (request, response) => {
   }
   if (request.method === 'GET' && url.pathname === '/health') {
     return sendJson(response, 200, { status: 'ready', autoBuy: settings.autoBuy, marketplace: settings.amazonHost });
+  }
+  const markMatch = request.method === 'POST' && url.pathname.match(/^\/api\/events\/([A-Za-z0-9._:-]{1,200})\/mark-ordered$/);
+  if (markMatch) {
+    const event = journal[markMatch[1]];
+    if (!event) return sendJson(response, 404, { error: 'Avviso non trovato.' });
+    if (['ordered', 'payment_declined', 'queued', 'processing'].includes(event.status)) return sendJson(response, 409, { error: 'Questo avviso non si può modificare.' });
+    journal[markMatch[1]] = { ...event, status: 'ordered', previousError: event.error, error: undefined, note: 'Segnato come ordinato a mano dal pannello.', markedAt: new Date().toISOString() };
+    await saveJournal();
+    logActivity('success', `Avviso ${event.asin || markMatch[1]} segnato come ordinato.`);
+    return sendJson(response, 200, { status: 'ordered' });
   }
   const eventMatch = url.pathname.match(/^\/events\/([A-Za-z0-9._:-]{1,200})$/);
   if (request.method === 'GET' && eventMatch) {
