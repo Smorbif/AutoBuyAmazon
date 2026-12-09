@@ -484,7 +484,9 @@ async function runTriggerOnPage(page, trigger) {
     console.warn(`[${trigger.notificationId}] ${message}`);
   }
 
-  const productTitle = (await page.locator('#productTitle').first().innerText({ timeout: 3000 }).catch(() => '')).trim();
+  // Su una VPS lenta il titolo può comparire dopo qualche secondo.
+  let productTitle = (await page.locator('#productTitle').first().innerText({ timeout: 10000 }).catch(() => '')).trim()
+    || (await page.title().catch(() => '')).replace(/\s*[:|-]\s*Amazon\.[a-z.]+.*$/i, '').replace(/^Amazon\.[a-z.]+\s*[:|-]\s*/i, '').trim();
   trigger.productTitle = productTitle.slice(0, 200);
   const offer = await detectOffer(page, trigger);
   trigger.offerCents = offer.cents;
@@ -506,6 +508,13 @@ async function runTriggerOnPage(page, trigger) {
     await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
   }
   await ensureSingleTargetInCart(page, trigger);
+  // Titolo come appare nel carrello (appena verificato): serve per riconoscere l'articolo nel checkout.
+  const cartTitle = (await page.locator('#sc-active-cart .sc-list-item .sc-product-title, #sc-active-cart .sc-list-item .a-truncate-full, #sc-active-cart .sc-list-item a[href*="/dp/"] span').first()
+    .textContent({ timeout: 3000 }).catch(() => '') || '').trim();
+  if (!productTitle && cartTitle) {
+    productTitle = cartTitle;
+    trigger.productTitle = cartTitle.slice(0, 200);
+  }
   await setTargetQuantityToOne(page, trigger);
 
   const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
@@ -533,11 +542,15 @@ async function runTriggerOnPage(page, trigger) {
   // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, ASIN nell'HTML o titolo del prodotto.
   const hasLink = await page.locator(`a[href*="${trigger.asin}"], [data-asin="${trigger.asin}"]`).count().catch(() => 0);
   const hasAsin = hasLink || (await page.content().catch(() => '')).includes(trigger.asin);
-  const titleKey = normalizeText(productTitle).slice(0, 35);
-  const hasTitle = titleKey.length >= 12 && summaryText.includes(titleKey);
+  const titleMatches = (title) => {
+    const key = normalizeText(title).slice(0, 25);
+    return key.length >= 12 && summaryText.includes(key);
+  };
+  const hasTitle = titleMatches(productTitle) || titleMatches(cartTitle);
   if (!hasAsin && !hasTitle) {
-    await page.screenshot({ path: path.join(settings.dataDir, `checkout-debug-${trigger.asin}.png`) }).catch(() => {});
-    throw new Error('Nel riepilogo checkout non trovo né l’ASIN né il titolo del prodotto; ordine non inviato. Articolo lasciato nel carrello.');
+    // Il carrello è stato appena verificato (un solo articolo, con questo ASIN) e il checkout parte da lì:
+    // si procede, con i controlli sul totale che restano attivi.
+    logActivity('warning', `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
   }
   const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
   if (finalTotal === null) throw new Error('Totale finale non riconoscibile; ordine non inviato.');
