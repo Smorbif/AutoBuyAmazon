@@ -16,10 +16,10 @@ const translations = {
     senderAutoHelp: 'Legge fino a 50 messaggi nelle chat Keepa e usa la ricerca Telegram come ripiego. Se trova più mittenti non ne sceglie uno; senza corrispondenze apprende il primo avviso valido in modalità prova.',
     privacyNote: 'Sessioni e configurazione restano sul PC o server che ospita il programma.', saveConfiguration: 'Salva configurazione',
     protectionEyebrow: '02 · PROTEZIONI', activeLimits: 'Limiti attivi', marketplaceLimit: 'Marketplace europeo',
-    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'Non supera il prezzo nell’avviso',
+    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', shippingTitle: 'Spedizione massima accettata', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
     keepaCondition: 'Tipologia Keepa', keepaConditionDetail: 'Stessa condizione dell’avviso (nuovo, usato, Warehouse…)', checkedCart: 'Carrello controllato',
     checkedCartDetail: 'Un solo articolo per ordine',
-    orderNotice: 'Ogni avviso Keepa valido avvia il controllo dell’ASIN sul marketplace indicato dal link. Il totale, spedizione inclusa, non può superare il prezzo dell’avviso; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).',
+    orderNotice: 'Ogni avviso Keepa valido avvia il controllo dell’ASIN sul marketplace indicato dal link. Il totale non può superare il prezzo dell’articolo più la spedizione massima impostata; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).',
     connectionsEyebrow: '03 · COLLEGAMENTI', connectAccounts: 'Accedi ai tuoi account', initialAccess: 'Accesso iniziale e verifica',
     telegramCardTitle: 'Collega Telegram', telegramConnectedTitle: 'Account Telegram', telegramCardDescription: 'Accedi una volta per permettere al programma di leggere gli avvisi Keepa.',
     keepaCardTitle: 'Collega il sito Keepa', keepaConnectedTitle: 'Account Keepa', keepaCardDescription: 'Accedi nel browser che si apre, poi conferma nel pannello. Il programma controlla “Notifiche recenti”.',
@@ -75,9 +75,9 @@ const translations = {
     senderAutoHelp: 'Checks up to 50 messages in Keepa chats, then falls back to Telegram search. It will not choose if multiple senders match; otherwise it learns from the first valid alert in test mode.',
     privacyNote: 'Sessions and settings stay on the PC or server running the program.', saveConfiguration: 'Save settings',
     protectionEyebrow: '02 · SAFEGUARDS', activeLimits: 'Active limits', marketplaceLimit: 'European marketplace',
-    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'Cannot exceed the alert price',
+    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', shippingTitle: 'Maximum shipping accepted', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
     keepaCondition: 'Keepa condition', keepaConditionDetail: 'Same condition as the alert (new, used, Warehouse…)', checkedCart: 'Cart verification', checkedCartDetail: 'One item per order',
-    orderNotice: 'Each valid Keepa alert starts an ASIN check on the marketplace in its link. The order total, including shipping, cannot exceed the alert price; only an offer in the condition stated by the Keepa alert is chosen (new, Amazon, used and grade, Warehouse, refurbished).',
+    orderNotice: 'Each valid Keepa alert starts an ASIN check on the marketplace in its link. The order total cannot exceed the item price plus the maximum shipping set above; only an offer in the condition stated by the Keepa alert is chosen (new, Amazon, used and grade, Warehouse, refurbished).',
     connectionsEyebrow: '03 · CONNECTIONS', connectAccounts: 'Connect your accounts', initialAccess: 'Initial sign-in and verification',
     telegramCardTitle: 'Connect Telegram', telegramConnectedTitle: 'Telegram account', telegramCardDescription: 'Sign in once to let the program read Keepa alerts.',
     keepaCardTitle: 'Connect the Keepa website', keepaConnectedTitle: 'Keepa account', keepaCardDescription: 'Sign in in the browser that opens, then confirm in the dashboard. The program checks “Recent notifications”.',
@@ -402,6 +402,30 @@ function renderAmazonMarkets(markets, accessInProgress) {
   }));
 }
 
+let shippingDirty = false;
+function shippingExample() {
+  const it = currentLanguage === 'it';
+  const mode = document.querySelector('input[name="shippingMode"]:checked')?.value || 'percent';
+  $('#shippingPercentBox').classList.toggle('hidden', mode !== 'percent');
+  $('#shippingEurosBox').classList.toggle('hidden', mode !== 'fixed');
+  const value = Number.parseFloat(($(mode === 'fixed' ? '#shippingEuros' : '#shippingPercent').value || '0').replace(',', '.')) || 0;
+  const fmt = (n) => new Intl.NumberFormat(it ? 'it-IT' : 'en-GB', { style: 'currency', currency: 'EUR' }).format(n);
+  $('#shippingExample').textContent = mode === 'fixed'
+    ? (it ? `Ogni ordine accetta fino a ${fmt(value)} di spedizione.` : `Each order accepts up to ${fmt(value)} shipping.`)
+    : (it ? `Esempio: articolo 10 € → spedizione fino a ${fmt(10 * value / 100)}; articolo 200 € → fino a ${fmt(200 * value / 100)}.`
+      : `Example: 10 € item → shipping up to ${fmt(10 * value / 100)}; 200 € item → up to ${fmt(200 * value / 100)}.`);
+}
+
+function renderShipping(config) {
+  if (shippingDirty || document.activeElement?.closest?.('#shippingForm')) return;
+  const mode = config.shippingMode === 'fixed' ? 'fixed' : 'percent';
+  const radio = document.querySelector(`input[name="shippingMode"][value="${mode}"]`);
+  if (radio) radio.checked = true;
+  $('#shippingPercent').value = String(config.shippingMaxPercent ?? 10).replace('.', ',');
+  $('#shippingEuros').value = String(config.shippingMaxEur ?? 0).replace('.', ',');
+  shippingExample();
+}
+
 async function refresh() {
   try {
     const state = await api('/api/state');
@@ -456,6 +480,7 @@ async function refresh() {
     }
     updateSourceChoice();
     updateTelegramCredentials(config);
+    renderShipping(config);
     $('#telegramApiId').placeholder = config.telegramApiIdSet ? tr('configuredLeaveBlank') : currentLanguage === 'it' ? 'Inserisci api_id' : 'Enter api_id';
     $('#telegramApiHash').placeholder = config.telegramApiHashSet ? tr('configuredLeaveBlank') : currentLanguage === 'it' ? 'Inserisci api_hash' : 'Enter api_hash';
     const accessInProgress = Boolean(state.interactiveKind);
@@ -553,6 +578,22 @@ async function startLogin(kind, marketplace = '') {
 }
 
 $('#telegramLoginButton').addEventListener('click', () => startLogin('telegram'));
+$('#shippingForm').addEventListener('input', () => { shippingDirty = true; shippingExample(); });
+$('#shippingForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await api('/api/shipping', { method: 'POST', body: JSON.stringify({
+      mode: document.querySelector('input[name="shippingMode"]:checked')?.value || 'percent',
+      percent: $('#shippingPercent').value,
+      euros: $('#shippingEuros').value
+    }) });
+    shippingDirty = false;
+    showToast(currentLanguage === 'it' ? 'Spedizione massima salvata.' : 'Maximum shipping saved.');
+    await refresh();
+  } catch (error) {
+    showToast(error.message, true);
+  }
+});
 $('#keepaLoginButton').addEventListener('click', () => startLogin('keepa'));
 $('#amazonLoginButton').addEventListener('click', () => startLogin('amazon'));
 $('#interactiveSend').addEventListener('click', async () => {

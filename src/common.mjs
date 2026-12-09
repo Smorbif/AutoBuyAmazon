@@ -87,6 +87,11 @@ export function reloadSettings() {
     headless: /^true$/i.test(process.env.HEADLESS || 'false'),
     // Avvia il monitoraggio all'apertura del programma e lo riavvia se si chiude per errore.
     autoStartMonitor: !/^false$/i.test(process.env.AUTO_START_MONITOR || 'true'),
+    // Spedizione accettata in più rispetto al prezzo dell'articolo, in % del prezzo dell'offerta (0-100).
+    shippingMaxPercent: Math.min(100, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_PERCENT ?? '10') || 0)),
+    // Modalità della spedizione massima: "percent" (% del prezzo dell'articolo) oppure "fixed" (importo fisso).
+    shippingMode: process.env.SHIPPING_MODE === 'fixed' ? 'fixed' : 'percent',
+    shippingMaxFixedCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_EUR ?? '0') || 0)) * 100),
     telegramApiId: Number(process.env.TELEGRAM_API_ID || 0),
     telegramApiHash: process.env.TELEGRAM_API_HASH || '',
     keepaSenderId: process.env.KEEPA_SENDER_ID || '',

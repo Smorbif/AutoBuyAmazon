@@ -105,10 +105,23 @@
           <aside class="panel limits-panel">
             <div class="eyebrow" data-i18n="protectionEyebrow">02 · PROTEZIONI</div><h2 data-i18n="activeLimits">Limiti attivi</h2>
             <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="marketplaceLimit">Marketplace europeo</strong><span data-i18n="marketplaceLimitDetail">Segue il link Keepa; Regno Unito escluso</span></div></div>
-            <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="maxPrice">Prezzo massimo</strong><span data-i18n="maxPriceDetail">Non supera il prezzo nell’avviso</span></div></div>
+            <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="maxPrice">Prezzo massimo</strong><span data-i18n="maxPriceDetail">L’articolo non supera il prezzo nell’avviso Keepa</span></div></div>
+            <form id="shippingForm" class="shipping-box">
+              <strong data-i18n="shippingTitle">Spedizione massima accettata</strong>
+              <div class="shipping-modes">
+                <label><input type="radio" name="shippingMode" value="percent"> <span data-i18n="shippingPercent">% del prezzo dell’articolo</span></label>
+                <label><input type="radio" name="shippingMode" value="fixed"> <span data-i18n="shippingFixed">Importo fisso</span></label>
+              </div>
+              <div class="shipping-inputs">
+                <label class="input-suffix" id="shippingPercentBox"><input id="shippingPercent" inputmode="decimal" autocomplete="off"><span>%</span></label>
+                <label class="input-suffix hidden" id="shippingEurosBox"><input id="shippingEuros" inputmode="decimal" autocomplete="off"><span>€</span></label>
+                <button class="button button-secondary" type="submit" data-i18n="save">Salva</button>
+              </div>
+              <small id="shippingExample" class="shipping-example"></small>
+            </form>
             <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="keepaCondition">Tipologia Keepa</strong><span data-i18n="keepaConditionDetail">Stessa condizione dell’avviso (nuovo, usato, Warehouse…)</span></div></div>
             <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="checkedCart">Carrello controllato</strong><span data-i18n="checkedCartDetail">Un solo articolo per ordine</span></div></div>
-            <div class="notice-box"><span class="notice-icon">i</span><span data-i18n="orderNotice">Ogni avviso Keepa valido avvia il controllo dell’ASIN. Il totale dell’ordine, spedizione inclusa, non può superare il prezzo dell’avviso; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).</span></div>
+            <div class="notice-box"><span class="notice-icon">i</span><span data-i18n="orderNotice">Ogni avviso Keepa valido avvia il controllo dell’ASIN. Il totale dell’ordine non può superare il prezzo dell’articolo più la spedizione massima impostata qui sopra; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).</span></div>
           </aside>
         </section>
 

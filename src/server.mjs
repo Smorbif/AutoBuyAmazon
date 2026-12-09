@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { classifyAmazonOffer, offerMatchesCondition, describeCondition } from './offer-condition.mjs';
-import { settings, projectRoot, reloadSettings, amazonBaseUrl, amazonMarketplaceFromUrl, normalizeText, extractMarketplaceMinor, formatMarketplacePrice, validateTrigger, normalizeAmazonMarketplaceHost, EU_AMAZON_MARKETPLACES, AMAZON_MARKETPLACE_LABELS, readAmazonMarkets, recordAmazonMarket, forgetAmazonMarket } from './common.mjs';
+import { settings, projectRoot, reloadSettings, amazonBaseUrl, amazonMarketplaceFromUrl, normalizeText, extractMarketplaceMinor, formatMarketplacePrice, validateTrigger, persistEnvValue, normalizeAmazonMarketplaceHost, EU_AMAZON_MARKETPLACES, AMAZON_MARKETPLACE_LABELS, readAmazonMarkets, recordAmazonMarket, forgetAmazonMarket } from './common.mjs';
 
 await mkdir(settings.profileDir, { recursive: true });
 await mkdir(settings.dataDir, { recursive: true });
@@ -498,7 +498,15 @@ async function runTriggerOnPage(page, trigger) {
 
   const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
   if (cartTotal === null) throw new Error('Totale carrello non riconoscibile; fermo prima del checkout.');
-  if (cartTotal > trigger.maxTotalCents) throw new Error(`Totale carrello ${formatMarketplacePrice(cartTotal, trigger.currency)} oltre il tetto di ${formatMarketplacePrice(trigger.maxTotalCents, trigger.currency)}.`);
+  // Tetto del totale: prezzo dell'offerta + spedizione fino a SHIPPING_MAX_PERCENT% del prezzo dell'offerta
+  // (mai meno del prezzo dell'avviso Keepa).
+  const shippingAllowance = settings.shippingMode === 'fixed'
+    ? settings.shippingMaxFixedCents
+    : Math.floor(offer.cents * settings.shippingMaxPercent / 100);
+  const allowanceRule = settings.shippingMode === 'fixed' ? 'importo fisso' : `${settings.shippingMaxPercent}% dell'articolo`;
+  const totalCap = Math.max(trigger.maxTotalCents, offer.cents + shippingAllowance);
+  const capText = (total) => `${formatMarketplacePrice(total, trigger.currency)} (articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione e altri costi ${formatMarketplacePrice(Math.max(0, total - offer.cents), trigger.currency)}) oltre il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)} (spedizione accettata fino a ${formatMarketplacePrice(shippingAllowance, trigger.currency)}, ${allowanceRule})`;
+  if (cartTotal > totalCap) throw new Error(`Totale carrello ${capText(cartTotal)}.`);
 
   const checkoutButton = page.locator('input[name="proceedToRetailCheckout"], #sc-buy-box-ptc-button, button').filter({ hasText: /procedi all.acquisto|procedi all.ordine|proceed to checkout|zur kasse|passer (?:la commande|à la caisse)|tramitar pedido|proceder al pago|afrekenen|przejdź do kasy|gå till kassan/i }).first();
   if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
@@ -524,7 +532,10 @@ async function runTriggerOnPage(page, trigger) {
   }
   const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
   if (finalTotal === null) throw new Error('Totale finale non riconoscibile; ordine non inviato.');
-  if (finalTotal > trigger.maxTotalCents) throw new Error(`Totale finale ${formatMarketplacePrice(finalTotal, trigger.currency)} oltre il tetto di ${formatMarketplacePrice(trigger.maxTotalCents, trigger.currency)}.`);
+  if (finalTotal > totalCap) throw new Error(`Totale finale ${capText(finalTotal)}.`);
+  if (finalTotal > offer.cents) {
+    console.log(`[${trigger.notificationId}] Totale ${formatMarketplacePrice(finalTotal, trigger.currency)}: articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione ${formatMarketplacePrice(finalTotal - offer.cents, trigger.currency)}, entro il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)}.`);
+  }
 
   let submit = page.locator(PLACE_ORDER_SELECTOR).first();
   if (!(await submit.count().catch(() => 0)) && /\/(?:checkout|gp\/buy)\//i.test(page.url())) {
@@ -649,7 +660,10 @@ function configView() {
     keepaSenderId: settings.keepaSenderId,
     hookSecretSet: Boolean(settings.hookSecret && !settings.hookSecret.startsWith('replace-with-')),
     autoBuy: settings.autoBuy,
-    amazonHost: settings.amazonHost
+    amazonHost: settings.amazonHost,
+    shippingMaxPercent: settings.shippingMaxPercent,
+    shippingMode: settings.shippingMode,
+    shippingMaxEur: settings.shippingMaxFixedCents / 100
   };
 }
 
@@ -696,6 +710,9 @@ async function persistConfig(input) {
     `KEEPA_SENDER_ID=${JSON.stringify(senderId)}`,
     `HEADLESS=${settings.headless}`,
     `AUTO_START_MONITOR=${settings.autoStartMonitor}`,
+    `SHIPPING_MAX_PERCENT=${settings.shippingMaxPercent}`,
+    `SHIPPING_MODE=${settings.shippingMode}`,
+    `SHIPPING_MAX_EUR=${settings.shippingMaxFixedCents / 100}`,
     ''
   ];
   await writeFile(path.resolve(projectRoot, '.env'), envLines.join('\n'), 'utf8');
@@ -840,6 +857,27 @@ const server = http.createServer(async (request, response) => {
     try {
       const config = await persistConfig(await readJson(request));
       return sendJson(response, 200, { status: 'saved', config });
+    } catch (error) {
+      return sendJson(response, 400, { error: error.message });
+    }
+  }
+  if (request.method === 'POST' && url.pathname === '/api/shipping') {
+    try {
+      const input = await readJson(request);
+      const mode = input.mode === 'fixed' ? 'fixed' : 'percent';
+      const toNumber = (value) => Number.parseFloat(String(value ?? '').replace(',', '.'));
+      const percent = toNumber(input.percent ?? settings.shippingMaxPercent);
+      const euros = toNumber(input.euros ?? settings.shippingMaxFixedCents / 100);
+      if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new Error('Inserisci una percentuale tra 0 e 100.');
+      if (!Number.isFinite(euros) || euros < 0 || euros > 1000) throw new Error('Inserisci un importo tra 0 e 1000 €.');
+      await persistEnvValue('SHIPPING_MODE', mode);
+      await persistEnvValue('SHIPPING_MAX_PERCENT', Math.round(percent * 10) / 10);
+      await persistEnvValue('SHIPPING_MAX_EUR', Math.round(euros * 100) / 100);
+      reloadSettings();
+      logActivity('success', settings.shippingMode === 'fixed'
+        ? `Spedizione massima impostata a ${formatMarketplacePrice(settings.shippingMaxFixedCents, 'EUR')} fissi per ordine.`
+        : `Spedizione massima impostata al ${settings.shippingMaxPercent}% del prezzo dell'articolo.`);
+      return sendJson(response, 200, configView());
     } catch (error) {
       return sendJson(response, 400, { error: error.message });
     }
