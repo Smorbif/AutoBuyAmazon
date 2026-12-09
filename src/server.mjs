@@ -160,6 +160,13 @@ async function getContext() {
       viewport: { width: 1440, height: 1000 }
     });
     context.on('close', () => { context = null; });
+    // Pagine più leggere: niente immagini, video e font (prezzi, testi e pulsanti restano).
+    if (settings.blockImages) {
+      await context.route('**/*', (route) => {
+        const type = route.request().resourceType();
+        return ['image', 'media', 'font'].includes(type) ? route.abort() : route.continue();
+      }).catch(() => {});
+    }
   }
   return context;
 }
@@ -245,7 +252,9 @@ async function saveOfferDebug(page, trigger) {
 async function detectOffer(page, trigger) {
   await page.waitForSelector(OFFER_READY_SELECTOR, { timeout: 20000 }).catch(() => {});
   // Il pannello AOD si carica in modo asincrono dopo la pagina prodotto.
-  await page.waitForSelector('#aod-pinned-offer, #aod-offer', { timeout: 8000 }).catch(() => {});
+  if (!(await page.locator('#aod-pinned-offer, #aod-offer').count().catch(() => 0))) {
+    await page.waitForSelector('#aod-pinned-offer, #aod-offer', { timeout: 4000 }).catch(() => {});
+  }
   await waitForOfferPrices(page);
   const cards = await offerCards(page);
   if (cards.length === 0) {
@@ -278,7 +287,7 @@ async function detectOffer(page, trigger) {
     if (cents > itemCap) continue;
     const referenceCents = await cardReferenceCents(priceCard, trigger.currency)
       ?? (fallbackPriceCard ? await cardReferenceCents(fallbackPriceCard, trigger.currency) : null);
-    matches.push({ card: actionCard, cents, referenceCents });
+    matches.push({ card: actionCard, cents, referenceCents, featured: offerCondition.featured });
   }
 
   matches.sort((a, b) => a.cents - b.cents);
@@ -364,9 +373,11 @@ async function saveCartItemsForLater(page, shouldMove) {
     if (!target) break;
     const button = target.locator(SAVE_FOR_LATER_SELECTOR).first();
     if (!(await button.count().catch(() => 0))) break;
+    const before = count;
     await button.click().catch(() => {});
     await page.waitForLoadState('domcontentloaded').catch(() => {});
-    await page.waitForTimeout(2000);
+    // Attende che la riga sparisca dal carrello attivo (al massimo 4 s) invece di un'attesa fissa.
+    await page.waitForFunction((n) => document.querySelectorAll('#sc-active-cart .sc-list-item').length < n, before, { timeout: 4000 }).catch(() => {});
     moved += 1;
   }
   return moved;
@@ -402,11 +413,11 @@ async function setTargetQuantityToOne(page, trigger) {
       const decrement = line.locator('[data-a-selector="decrement"], [data-action="a-stepper-decrement"], button[aria-label*="diminuisci" i], button[aria-label*="decrease" i]').first();
       for (let step = 0; step < quantity - 1 && (await decrement.count().catch(() => 0)); step += 1) {
         await decrement.click().catch(() => {});
-        await page.waitForTimeout(1200);
+        await page.waitForTimeout(800);
       }
     }
   }
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(1500);
   await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
   quantity = await readLineQuantity(page.locator('#sc-active-cart .sc-list-item').first());
   if (quantity > 1) throw new Error(`Nel carrello ci sono ${quantity} pezzi dell'articolo e non riesco a riportarli a 1; fermo prima del checkout.`);
@@ -497,41 +508,56 @@ async function runTriggerOnPage(page, trigger) {
 
   if (!settings.autoBuy) return { status: 'dry_run', offerCents: offer.cents };
 
-  let addButton = offer.card.getByRole('button', { name: ADD_TO_CART_NAME }).first();
-  if (!(await addButton.count().catch(() => 0))) addButton = offer.card.locator('input[name="submit.addToCart"], #add-to-cart-button').first();
-  if (!(await addButton.count().catch(() => 0))) throw new Error('Nessun pulsante Aggiungi al carrello riconosciuto dentro l’offerta; nessun ordine eseguito.');
-  await addButton.click();
-  trigger.addedToCart = true;
-  await page.waitForTimeout(1200);
-  await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
-  // Altri articoli rimasti nel carrello (es. tentativi precedenti): spostati in "Salva per dopo".
-  const movedAway = await saveCartItemsForLater(page, async (line) => !(await lineHasAsin(line, trigger.asin)));
-  if (movedAway) {
-    console.log(`[${trigger.notificationId}] ${movedAway} altri articoli spostati dal carrello in "Salva per dopo".`);
-    await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
-  }
-  await ensureSingleTargetInCart(page, trigger);
-  // Titolo come appare nel carrello (appena verificato): serve per riconoscere l'articolo nel checkout.
-  const cartTitle = (await page.locator('#sc-active-cart .sc-list-item .sc-product-title, #sc-active-cart .sc-list-item .a-truncate-full, #sc-active-cart .sc-list-item a[href*="/dp/"] span').first()
-    .textContent({ timeout: 3000 }).catch(() => '') || '').trim();
-  if (!productTitle && cartTitle) {
-    productTitle = cartTitle;
-    trigger.productTitle = cartTitle.slice(0, 200);
-  }
-  await setTargetQuantityToOne(page, trigger);
-
-  const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
-  if (cartTotal === null) throw new Error('Totale carrello non riconoscibile; fermo prima del checkout.');
-  // Tetto del totale: prezzo dell'offerta + spedizione fino a SHIPPING_MAX_PERCENT% del prezzo dell'offerta
-  // (mai meno del prezzo dell'avviso Keepa).
+  // Tetto del totale: prezzo dell'offerta + spedizione accettata (mai meno del prezzo dell'avviso Keepa).
   const { shippingAllowance, allowanceRule } = computeShippingAllowance(offer, trigger.currency);
   const totalCap = Math.max(trigger.maxTotalCents, offer.cents + shippingAllowance);
   const capText = (total) => `${formatMarketplacePrice(total, trigger.currency)} (articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione e altri costi ${formatMarketplacePrice(Math.max(0, total - offer.cents), trigger.currency)}) oltre il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)} (spedizione accettata fino a ${formatMarketplacePrice(shippingAllowance, trigger.currency)}, ${allowanceRule})`;
-  if (cartTotal > totalCap) throw new Error(`Totale carrello ${capText(cartTotal)}.`);
+  let cartTitle = '';
 
-  const checkoutButton = page.locator('input[name="proceedToRetailCheckout"], #sc-buy-box-ptc-button, button').filter({ hasText: /procedi all.acquisto|procedi all.ordine|proceed to checkout|zur kasse|passer (?:la commande|à la caisse)|tramitar pedido|proceder al pago|afrekenen|przejdź do kasy|gå till kassan/i }).first();
-  if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
-  await checkoutButton.click();
+  // Percorso veloce: l'offerta scelta è quella in evidenza (Buy Box) → "Compra ora" porta direttamente
+  // al checkout con solo questo articolo, senza passare dal carrello.
+  const buyNowResult = offer.featured && settings.buyNowFastPath ? await tryBuyNow(page, trigger) : 'skipped';
+  const usedBuyNow = buyNowResult === 'used';
+  if (!usedBuyNow && buyNowResult === 'fallback') {
+    // "Compra ora" premuto ma non utilizzabile: si ricarica la pagina offerte e si rilegge l'offerta.
+    await page.goto(offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    const again = await detectOffer(page, trigger);
+    offer.card = again.card;
+  }
+  if (!usedBuyNow) {
+    let addButton = offer.card.getByRole('button', { name: ADD_TO_CART_NAME }).first();
+    if (!(await addButton.count().catch(() => 0))) addButton = offer.card.locator('input[name="submit.addToCart"], #add-to-cart-button').first();
+    if (!(await addButton.count().catch(() => 0))) throw new Error('Nessun pulsante Aggiungi al carrello riconosciuto dentro l’offerta; nessun ordine eseguito.');
+    await addButton.click();
+    trigger.addedToCart = true;
+    // Attende la conferma "Aggiunto al carrello" (al massimo 5 s) invece di un'attesa fissa.
+    await page.waitForSelector('[id*="added-to-cart"]:visible, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #sw-atc-details-single-container, #attachDisplayAddBaseAlert:visible, #huc-v2-order-row-confirm-text', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    // Altri articoli rimasti nel carrello (es. tentativi precedenti): spostati in "Salva per dopo".
+    const movedAway = await saveCartItemsForLater(page, async (line) => !(await lineHasAsin(line, trigger.asin)));
+    if (movedAway) {
+      console.log(`[${trigger.notificationId}] ${movedAway} altri articoli spostati dal carrello in "Salva per dopo".`);
+      await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    }
+    await ensureSingleTargetInCart(page, trigger);
+    // Titolo come appare nel carrello (appena verificato): serve per riconoscere l'articolo nel checkout.
+    cartTitle = (await page.locator('#sc-active-cart .sc-list-item .sc-product-title, #sc-active-cart .sc-list-item .a-truncate-full, #sc-active-cart .sc-list-item a[href*="/dp/"] span').first()
+      .textContent({ timeout: 3000 }).catch(() => '') || '').trim();
+    if (!productTitle && cartTitle) {
+      productTitle = cartTitle;
+      trigger.productTitle = cartTitle.slice(0, 200);
+    }
+    await setTargetQuantityToOne(page, trigger);
+
+    const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
+    if (cartTotal === null) throw new Error('Totale carrello non riconoscibile; fermo prima del checkout.');
+    if (cartTotal > totalCap) throw new Error(`Totale carrello ${capText(cartTotal)}.`);
+
+    const checkoutButton = page.locator('input[name="proceedToRetailCheckout"], #sc-buy-box-ptc-button, button').filter({ hasText: /procedi all.acquisto|procedi all.ordine|proceed to checkout|zur kasse|passer (?:la commande|à la caisse)|tramitar pedido|proceder al pago|afrekenen|przejdź do kasy|gå till kassan/i }).first();
+    if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
+    await checkoutButton.click();
+  }
   await page.waitForLoadState('domcontentloaded').catch(() => {});
   // Pagine intermedie ("Ti serve altro?" / "Need anything else?", offerte aggiuntive): si prosegue al checkout.
   const CONTINUE_TEXT = /continue to checkout|proceed to checkout|procedi al checkout|continua (?:al|con il) checkout|procedi all.ordine|weiter zur kasse|zur kasse gehen|continuer vers (?:le paiement|la caisse)|passer (?:à la caisse|la commande)|continuar (?:con el pago|al pago)|tramitar pedido|doorgaan naar afrekenen|przejdź do kasy|fortsätt till kassan|no,? thanks|no,? grazie|nein,? danke|non,? merci|no,? gracias/i;
@@ -546,7 +572,7 @@ async function runTriggerOnPage(page, trigger) {
     await target.click().catch(() => {});
     await page.waitForLoadState('domcontentloaded').catch(() => {});
   }
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(500);
 
   if (/\/ap\/signin|\/signin|\/ap\/mfa|\/ap\/cvf/i.test(page.url())) {
     throw new Error(`Al checkout Amazon chiede di confermare la password; nessun ordine inviato. Premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e conferma la password (spunta "Resta connesso").`);
@@ -567,7 +593,9 @@ async function runTriggerOnPage(page, trigger) {
     if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0))) {
       throw new Error('Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
     }
-    logActivity('warning', `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
+    logActivity('warning', usedBuyNow
+      ? `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché "Compra ora" acquista solo l'articolo della pagina prodotto.`
+      : `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
   }
   const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
   if (finalTotal === null) throw new Error('Totale finale non riconoscibile; ordine non inviato.');
@@ -594,7 +622,7 @@ async function runTriggerOnPage(page, trigger) {
   let deadline = Date.now() + 45000;
   let verifyNotified = false;
   while (Date.now() < deadline) {
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(700);
     const declined = await handleDeclinedPayment(page);
     if (declined) {
       console.warn(`[${trigger.notificationId}] Ordine ${declined.orderId || ''} creato ma pagamento rifiutato dalla banca: ${declined.saved ? 'salvato con "completa più tardi"' : 'pulsante "completa più tardi" non trovato'}. Completa o annulla l’ordine su Amazon.`);
@@ -627,7 +655,7 @@ async function runTriggerOnPage(page, trigger) {
 async function orderInHistory(page, trigger) {
   try {
     await page.goto(`${amazonBaseUrl(trigger.marketplaceHost)}/gp/css/order-history?ref_=nav_orders_first`, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await page.waitForTimeout(2500);
+    await page.waitForSelector('.order-card, .js-order-card, #ordersContainer, .your-orders-content-container', { timeout: 6000 }).catch(() => {});
     if (/\/ap\/signin/i.test(page.url())) return false;
     const links = await page.locator(`a[href*="/dp/${trigger.asin}"], a[href*="/gp/product/${trigger.asin}"], a[href*="${trigger.asin}"]`).count().catch(() => 0);
     if (links > 0) return true;
@@ -635,6 +663,36 @@ async function orderInHistory(page, trigger) {
     return html.includes(trigger.asin);
   } catch {
     return false;
+  }
+}
+
+// "Compra ora" dalla pagina prodotto. Restituisce true se si è arrivati al checkout; false per ripiegare sul carrello.
+async function tryBuyNow(page, trigger) {
+  // Esito: 'used' (al checkout), 'skipped' (pulsante assente, pagina intatta), 'fallback' (premuto ma da ripiegare).
+  try {
+    // Chiude il pannello "Tutte le offerte" che copre il pulsante.
+    await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
+    await page.keyboard.press('Escape').catch(() => {});
+    const buyNow = page.locator('#buy-now-button, input[name="submit.buy-now"]').first();
+    if (!(await buyNow.count().catch(() => 0)) || !(await buyNow.isVisible().catch(() => false))) return 'fallback';
+    logActivity('info', `Ordine di ${trigger.asin}: uso "Compra ora" (Buy Box), senza passare dal carrello.`);
+    await buyNow.click({ timeout: 10000 });
+    // Il checkout può aprirsi come pagina o come finestra sovrapposta ("turbo checkout").
+    const deadline = Date.now() + 25000;
+    while (Date.now() < deadline) {
+      if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) return 'used';
+      if (/\/(?:checkout|gp\/buy)\//i.test(page.url()) || /\/ap\/(?:signin|mfa|cvf)/i.test(page.url())) return 'used';
+      if (await page.locator('#turbo-checkout-iframe, #turbo-checkout-panel-container').count().catch(() => 0)) {
+        // Finestra sovrapposta: non la gestiamo, si ripiega sul carrello (con tutti i controlli).
+        logActivity('info', `Ordine di ${trigger.asin}: "Compra ora" ha aperto il checkout rapido sovrapposto, uso il carrello.`);
+        await page.keyboard.press('Escape').catch(() => {});
+        return 'fallback';
+      }
+      await page.waitForTimeout(400);
+    }
+    return /\/(?:checkout|gp\/buy)\//i.test(page.url()) ? 'used' : 'fallback';
+  } catch {
+    return 'fallback';
   }
 }
 
@@ -1108,6 +1166,12 @@ server.listen(settings.port, '127.0.0.1', () => {
       + 'Sulla VPS usa lo schermo virtuale (HEADLESS=false e DISPLAY=:99, vedi deploy/install-linux-service.sh).');
   }
   if (settings.autoStartMonitor) setTimeout(() => tryStartMonitoring('avvio automatico'), 1500);
+  // Browser già avviato e pronto: al primo avviso non si attende l'avvio di Chromium.
+  setTimeout(() => {
+    getContext()
+      .then(() => logActivity('info', 'Browser Amazon avviato e pronto per gli avvisi.'))
+      .catch((error) => logActivity('warning', `Browser Amazon non avviato in anticipo: ${error.message}`));
+  }, 4000);
 });
 
 function stopChildren() {
