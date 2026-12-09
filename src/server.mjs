@@ -32,6 +32,8 @@ const activityLog = [];
 
 function logActivity(level, message) {
   activityLog.push({ time: new Date().toISOString(), level, message: String(message).slice(0, 1000) });
+  // Copia anche nel registro di sistema (journalctl / server.log).
+  (level === 'error' ? console.error : level === 'warning' ? console.warn : console.log)(`[${level}] ${String(message).slice(0, 1000)}`);
   if (activityLog.length > 120) activityLog.splice(0, activityLog.length - 120);
 }
 
@@ -63,13 +65,15 @@ function humanizeChildLine(rawLine, level, stack) {
     [/Ascolto locale delle notifiche Keepa Telegram/i, { level: 'success', message: 'In ascolto degli avvisi Keepa su Telegram.' }],
     [/Keepa alert inoltrato: .*ASIN (\w+), marketplace (?:www\.)?([\w.]+), tetto articolo (.+?), condizione (.+?)(?: \(".*"\))?\. Stato/i,
       (m) => ({ level: 'info', message: `Nuovo avviso Keepa: ${m[1]} su ${m[2]} · prezzo massimo ${m[3]} · ${m[4]}. Verifica in corso…` })],
-    [/Keepa alert (\d+) ignorato: (.+)$/i, (m) => ({ level: 'warning', message: `Messaggio Keepa ignorato: ${m[2]}` })]
+    [/Keepa alert (\d+) ignorato: (.+)$/i, (m) => ({ level: 'warning', message: `Messaggio Keepa ignorato: ${m[2]}` })],
+    [/letto dal controllo periodico/i, (m, line) => ({ level: 'warning', message: line })],
+    [/ignorato: arriva dal mittente|non riconosciuto come avviso di prezzo/i, (m, line) => ({ level: 'warning', message: line })]
   ];
   for (const [pattern, result] of rules) {
     const match = line.match(pattern);
     if (!match) continue;
     if (result === null) return null;
-    return typeof result === 'function' ? result(match) : result;
+    return typeof result === 'function' ? result(match, line) : result;
   }
   return { level, message: line };
 }
@@ -987,11 +991,14 @@ server.listen(settings.port, '127.0.0.1', () => {
 });
 
 function stopChildren() {
+  monitorStoppedByUser = true;
   interactiveChild?.kill();
   monitorChild?.kill();
   amazonLoginContext?.close().catch(() => {});
   context?.close().catch(() => {});
   server.close();
+  // Uscita garantita entro pochi secondi (systemd altrimenti attende 90 s e termina a forza).
+  setTimeout(() => process.exit(0), 5000).unref();
 }
 
 process.on('SIGINT', stopChildren);

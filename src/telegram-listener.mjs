@@ -79,11 +79,24 @@ async function detectKeepaSenderFromHistory() {
 if (!settings.keepaSenderId) await detectKeepaSenderFromHistory();
 console.log('Ascolto locale delle notifiche Keepa Telegram.');
 
-async function forwardAlert(message, { catchUp = false } = {}) {
-  const text = String(message.message || '');
-  if (parseKeepaAlert(text) === null) return;
+// Messaggi già esaminati (evento in tempo reale o controllo periodico): ognuno una volta sola.
+const seenMessages = new Set();
 
+async function forwardAlert(message, { catchUp = false } = {}) {
+  const key = `${String(message.chatId || message.peerId?.userId || 'chat')}:${message.id}`;
+  if (seenMessages.has(key)) return;
+  seenMessages.add(key);
+  if (seenMessages.size > 2000) seenMessages.delete(seenMessages.values().next().value);
+
+  const text = String(message.message || '');
   const senderId = String(message.senderId || '');
+  if (parseKeepaAlert(text) === null) {
+    if (settings.keepaSenderId && senderId === settings.keepaSenderId && text.trim()) {
+      console.warn(`Messaggio da Keepa non riconosciuto come avviso di prezzo, ignorato: "${text.replace(/\s+/g, ' ').slice(0, 90)}…"`);
+    }
+    return;
+  }
+
   const { product, reason, tried, found } = await amazonUrlFromMessage(message);
   if (!product) {
     console.warn(`Keepa alert ${message.id} ignorato: ${reason}.` +
@@ -109,6 +122,7 @@ async function forwardAlert(message, { catchUp = false } = {}) {
     await persistEnvValue('KEEPA_SENDER_ID', senderId);
     console.log(`KEEP_BUY_KEEPA_SENDER_ID=${senderId}`);
   } else if (senderId !== settings.keepaSenderId) {
+    console.warn(`Avviso Keepa ${asin} ignorato: arriva dal mittente ${senderId}, diverso da quello salvato (${settings.keepaSenderId}).`);
     return;
   }
 
@@ -135,7 +149,7 @@ async function forwardAlert(message, { catchUp = false } = {}) {
   }
 const result = await response.json();
   if (result.status === 'duplicate_ignored') return;
-  if (catchUp) console.log('Avviso Keepa arrivato mentre il bot era scollegato: lo elaboro ora.');
+  if (catchUp) console.log(`Avviso Keepa ${asin} letto dal controllo periodico della chat (non era arrivato in tempo reale).`);
   console.log(`Keepa alert inoltrato: sender ${senderId}, ASIN ${asin}, marketplace ${marketplaceHost}, tetto articolo ${formatMarketplacePrice(priceCents, currency)}, condizione ${describeCondition(trigger.condition)}` +
     `${trigger.condition.label ? ` ("${trigger.condition.label}")` : ''}. ` +
     `Stato: ${result.status}.`);
@@ -147,11 +161,13 @@ client.addEventHandler((event) => {
 
 // Recupera gli avvisi Keepa arrivati mentre il listener era scollegato (gli avvisi già elaborati vengono scartati dal server).
 const CATCH_UP_MINUTES = Number(process.env.KEEPA_CATCH_UP_MINUTES || 30);
+let dialogsLoaded = false;
 async function catchUpMissedAlerts() {
   const senderId = settings.keepaSenderId;
   if (!senderId || CATCH_UP_MINUTES <= 0) return;
   try {
-    await client.getDialogs({ limit: 50 }).catch(() => {});
+    // Carica una volta le chat, così Telegram conosce il mittente Keepa anche solo dall'ID.
+    if (!dialogsLoaded) dialogsLoaded = Boolean(await client.getDialogs({ limit: 50 }).catch(() => null));
     const messages = await client.getMessages(senderId, { limit: 20 });
     const since = Date.now() / 1000 - CATCH_UP_MINUTES * 60;
     const recent = messages.filter((message) => !message.out && Number(message.date) >= since).reverse();
@@ -190,7 +206,14 @@ async function checkTelegramHealth() {
 setInterval(() => { checkTelegramHealth(); }, HEALTH_INTERVAL_MS);
 catchUpMissedAlerts();
 
-process.on('SIGINT', async () => {
-  await client.disconnect();
+// Controllo periodico della chat Keepa: se Telegram smette di inviare gli aggiornamenti in tempo reale
+// (la connessione resta "attiva" ma i messaggi non arrivano), gli avvisi vengono comunque letti entro un minuto.
+const POLL_INTERVAL_MS = Math.max(20, Number(process.env.KEEPA_POLL_SECONDS || 60)) * 1000;
+setInterval(() => { catchUpMissedAlerts(); }, POLL_INTERVAL_MS);
+
+async function shutdown() {
+  await Promise.race([client.disconnect().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]);
   process.exit(0);
-});
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
