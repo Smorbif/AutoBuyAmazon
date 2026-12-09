@@ -253,6 +253,9 @@ async function detectOffer(page, trigger) {
     throw new Error(`Amazon non ha mostrato offerte riconoscibili; nessun acquisto eseguito.${debug ? ` Schermata salvata in ${debug}.` : ''}`);
   }
 
+  // Tolleranza: piccole differenze di prezzo (arrotondamenti, pochi centesimi) non fanno perdere l'offerta.
+  const itemCap = trigger.maxItemCents + Math.floor(trigger.maxItemCents * settings.priceTolerancePercent / 100);
+  trigger.itemCapCents = itemCap;
   const matches = [];
   let cheapest = null;
   let skippedByCondition = 0;
@@ -272,7 +275,7 @@ async function detectOffer(page, trigger) {
     if (cents === null && fallbackPriceCard) cents = await cardPriceCents(fallbackPriceCard, trigger.currency);
     if (cents === null) continue;
     if (cheapest === null || cents < cheapest) cheapest = cents;
-    if (cents > trigger.maxItemCents) continue;
+    if (cents > itemCap) continue;
     const referenceCents = await cardReferenceCents(priceCard, trigger.currency)
       ?? (fallbackPriceCard ? await cardReferenceCents(fallbackPriceCard, trigger.currency) : null);
     matches.push({ card: actionCard, cents, referenceCents });
@@ -286,7 +289,7 @@ async function detectOffer(page, trigger) {
     }
     const seen = cheapest === null ? `nessun prezzo leggibile${wanted}` : `migliore offerta vista ${formatMarketplacePrice(cheapest, trigger.currency)}${wanted}`;
     const debug = cheapest === null ? await saveOfferDebug(page, trigger) : null;
-    throw new Error(`Nessuna offerta del prodotto è disponibile entro il prezzo indicato da Keepa (${seen}).${debug ? ` Schermata salvata in ${debug}.` : ''}`);
+    throw new Error(`Nessuna offerta del prodotto è disponibile entro il prezzo indicato da Keepa${settings.priceTolerancePercent ? ` più ${settings.priceTolerancePercent}% di tolleranza (${formatMarketplacePrice(itemCap, trigger.currency)})` : ''} (${seen}).${debug ? ` Schermata salvata in ${debug}.` : ''}`);
   }
   return matches[0];
 }
@@ -725,7 +728,8 @@ function configView() {
     shippingMode: settings.shippingMode,
     shippingMaxEur: settings.shippingMaxFixedCents / 100,
     shippingSavingPercent: settings.shippingSavingPercent,
-    shippingCapEur: settings.shippingCapCents / 100
+    shippingCapEur: settings.shippingCapCents / 100,
+    priceTolerancePercent: settings.priceTolerancePercent
   };
 }
 
@@ -777,6 +781,7 @@ async function persistConfig(input) {
     `SHIPPING_MAX_EUR=${settings.shippingMaxFixedCents / 100}`,
     `SHIPPING_SAVING_PERCENT=${settings.shippingSavingPercent}`,
     `SHIPPING_MAX_CAP_EUR=${settings.shippingCapCents / 100}`,
+    `PRICE_TOLERANCE_PERCENT=${settings.priceTolerancePercent}`,
     ''
   ];
   await writeFile(path.resolve(projectRoot, '.env'), envLines.join('\n'), 'utf8');
@@ -938,13 +943,17 @@ const server = http.createServer(async (request, response) => {
       const capEuros = toNumber(input.capEuros ?? settings.shippingCapCents / 100);
       if (!Number.isFinite(savingPercent) || savingPercent < 0 || savingPercent > 100) throw new Error('Inserisci una percentuale del risparmio tra 0 e 100.');
       if (!Number.isFinite(capEuros) || capEuros < 0 || capEuros > 1000) throw new Error('Inserisci un tetto tra 0 e 1000 € (0 = nessun tetto).');
+      const tolerance = toNumber(input.tolerancePercent ?? settings.priceTolerancePercent);
+      if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 20) throw new Error('Inserisci una tolleranza tra 0 e 20%.');
+      await persistEnvValue('PRICE_TOLERANCE_PERCENT', Math.round(tolerance * 10) / 10);
       await persistEnvValue('SHIPPING_SAVING_PERCENT', Math.round(savingPercent * 10) / 10);
       await persistEnvValue('SHIPPING_MAX_CAP_EUR', Math.round(capEuros * 100) / 100);
       await persistEnvValue('SHIPPING_MODE', mode);
       await persistEnvValue('SHIPPING_MAX_PERCENT', Math.round(percent * 10) / 10);
       await persistEnvValue('SHIPPING_MAX_EUR', Math.round(euros * 100) / 100);
       reloadSettings();
-      const capText = settings.shippingCapCents > 0 ? `, mai oltre ${formatMarketplacePrice(settings.shippingCapCents, 'EUR')}` : '';
+      const capText = (settings.shippingCapCents > 0 ? `, mai oltre ${formatMarketplacePrice(settings.shippingCapCents, 'EUR')}` : '')
+        + `; tolleranza sul prezzo dell'articolo ${settings.priceTolerancePercent}%`;
       logActivity('success', settings.shippingMode === 'fixed'
         ? `Spedizione massima impostata a ${formatMarketplacePrice(settings.shippingMaxFixedCents, 'EUR')} fissi per ordine${capText}.`
         : settings.shippingMode === 'saving'

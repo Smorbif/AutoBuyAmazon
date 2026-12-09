@@ -95,6 +95,8 @@ export function reloadSettings() {
     shippingSavingPercent: Math.min(100, Math.max(0, Number.parseFloat(process.env.SHIPPING_SAVING_PERCENT ?? '20') || 0)),
     // Tetto assoluto della spedizione, per tutte le modalità (0 = nessun tetto).
     shippingCapCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_CAP_EUR ?? '25') || 0)) * 100),
+    // Tolleranza sul prezzo dell'articolo rispetto al prezzo dell'avviso Keepa, in % (0-20).
+    priceTolerancePercent: Math.min(20, Math.max(0, Number.parseFloat(process.env.PRICE_TOLERANCE_PERCENT ?? '2') || 0)),
     shippingMaxFixedCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_EUR ?? '0') || 0)) * 100),
     telegramApiId: Number(process.env.TELEGRAM_API_ID || 0),
     telegramApiHash: process.env.TELEGRAM_API_HASH || '',
