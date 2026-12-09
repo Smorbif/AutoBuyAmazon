@@ -530,8 +530,19 @@ async function runTriggerOnPage(page, trigger) {
   if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
   await checkoutButton.click();
   await page.waitForLoadState('domcontentloaded').catch(() => {});
-  // Il riepilogo del checkout si carica in modo asincrono: aspetta il pulsante finale.
-  await page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: 25000 }).catch(() => {});
+  // Pagine intermedie ("Ti serve altro?" / "Need anything else?", offerte aggiuntive): si prosegue al checkout.
+  const CONTINUE_TEXT = /continue to checkout|proceed to checkout|procedi al checkout|continua (?:al|con il) checkout|procedi all.ordine|weiter zur kasse|zur kasse gehen|continuer vers (?:le paiement|la caisse)|passer (?:à la caisse|la commande)|continuar (?:con el pago|al pago)|tramitar pedido|doorgaan naar afrekenen|przejdź do kasy|fortsätt till kassan|no,? thanks|no,? grazie|nein,? danke|non,? merci|no,? gracias/i;
+  for (let step = 0; step < 3; step += 1) {
+    await page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: step === 0 ? 15000 : 20000 }).catch(() => {});
+    if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) break;
+    const next = page.locator('input[type="submit"], button, a.a-button-text, span.a-button-inner, a').filter({ hasText: CONTINUE_TEXT }).first();
+    const nextByRole = page.getByRole('button', { name: CONTINUE_TEXT }).first();
+    const target = (await nextByRole.count().catch(() => 0)) ? nextByRole : next;
+    if (!(await target.count().catch(() => 0))) break;
+    logActivity('info', `Checkout di ${trigger.asin}: pagina intermedia di Amazon, premo "Continua al checkout".`);
+    await target.click().catch(() => {});
+    await page.waitForLoadState('domcontentloaded').catch(() => {});
+  }
   await page.waitForTimeout(1500);
 
   if (/\/ap\/signin|\/signin|\/ap\/mfa|\/ap\/cvf/i.test(page.url())) {
@@ -548,8 +559,11 @@ async function runTriggerOnPage(page, trigger) {
   };
   const hasTitle = titleMatches(productTitle) || titleMatches(cartTitle);
   if (!hasAsin && !hasTitle) {
-    // Il carrello è stato appena verificato (un solo articolo, con questo ASIN) e il checkout parte da lì:
-    // si procede, con i controlli sul totale che restano attivi.
+    // Solo sul vero riepilogo (c'è il pulsante finale): il carrello appena verificato contiene solo questo ASIN,
+    // quindi si procede con i controlli sul totale. Su qualsiasi altra pagina ci si ferma.
+    if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0))) {
+      throw new Error('Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
+    }
     logActivity('warning', `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
   }
   const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
