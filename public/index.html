@@ -109,12 +109,18 @@
             <form id="shippingForm" class="shipping-box">
               <strong data-i18n="shippingTitle">Spedizione massima accettata</strong>
               <div class="shipping-modes">
+                <label><input type="radio" name="shippingMode" value="saving"> <span data-i18n="shippingSaving">% del risparmio (sconto)</span></label>
                 <label><input type="radio" name="shippingMode" value="percent"> <span data-i18n="shippingPercent">% del prezzo dell’articolo</span></label>
                 <label><input type="radio" name="shippingMode" value="fixed"> <span data-i18n="shippingFixed">Importo fisso</span></label>
               </div>
               <div class="shipping-inputs">
-                <label class="input-suffix" id="shippingPercentBox"><input id="shippingPercent" inputmode="decimal" autocomplete="off"><span>%</span></label>
+                <label class="input-suffix" id="shippingSavingBox"><input id="shippingSaving" inputmode="decimal" autocomplete="off"><span data-i18n="ofSaving">% risparmio</span></label>
+                <label class="input-suffix" id="shippingPercentBox"><input id="shippingPercent" inputmode="decimal" autocomplete="off"><span data-i18n="ofItem">% articolo</span></label>
                 <label class="input-suffix hidden" id="shippingEurosBox"><input id="shippingEuros" inputmode="decimal" autocomplete="off"><span>€</span></label>
+              </div>
+              <div class="shipping-inputs">
+                <span class="shipping-cap-label" data-i18n="shippingCap">Mai oltre</span>
+                <label class="input-suffix"><input id="shippingCap" inputmode="decimal" autocomplete="off"><span>€</span></label>
                 <button class="button button-secondary" type="submit" data-i18n="save">Salva</button>
               </div>
               <small id="shippingExample" class="shipping-example"></small>

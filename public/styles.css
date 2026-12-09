@@ -78,3 +78,4 @@ button:disabled{opacity:.56;cursor:wait;transform:none!important;box-shadow:none
 .shipping-inputs .input-suffix input{height:30px;padding:0 8px;font-size:11px}
 .shipping-inputs .button{height:32px}
 .shipping-example{font-size:9px;color:#8b979e;line-height:1.4}
+.shipping-inputs{flex-wrap:wrap}.shipping-inputs .input-suffix{max-width:140px}.shipping-cap-label{font-size:10px;color:#5e6d76}

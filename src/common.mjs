@@ -90,7 +90,11 @@ export function reloadSettings() {
     // Spedizione accettata in più rispetto al prezzo dell'articolo, in % del prezzo dell'offerta (0-100).
     shippingMaxPercent: Math.min(100, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_PERCENT ?? '10') || 0)),
     // Modalità della spedizione massima: "percent" (% del prezzo dell'articolo) oppure "fixed" (importo fisso).
-    shippingMode: process.env.SHIPPING_MODE === 'fixed' ? 'fixed' : 'percent',
+    // Modalità: "saving" (% del risparmio rispetto al prezzo di riferimento Amazon), "percent" o "fixed".
+    shippingMode: ['fixed', 'percent', 'saving'].includes(process.env.SHIPPING_MODE) ? process.env.SHIPPING_MODE : 'saving',
+    shippingSavingPercent: Math.min(100, Math.max(0, Number.parseFloat(process.env.SHIPPING_SAVING_PERCENT ?? '20') || 0)),
+    // Tetto assoluto della spedizione, per tutte le modalità (0 = nessun tetto).
+    shippingCapCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_CAP_EUR ?? '25') || 0)) * 100),
     shippingMaxFixedCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_EUR ?? '0') || 0)) * 100),
     telegramApiId: Number(process.env.TELEGRAM_API_ID || 0),
     telegramApiHash: process.env.TELEGRAM_API_HASH || '',

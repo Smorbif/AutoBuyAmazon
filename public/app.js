@@ -16,7 +16,7 @@ const translations = {
     senderAutoHelp: 'Legge fino a 50 messaggi nelle chat Keepa e usa la ricerca Telegram come ripiego. Se trova più mittenti non ne sceglie uno; senza corrispondenze apprende il primo avviso valido in modalità prova.',
     privacyNote: 'Sessioni e configurazione restano sul PC o server che ospita il programma.', saveConfiguration: 'Salva configurazione',
     protectionEyebrow: '02 · PROTEZIONI', activeLimits: 'Limiti attivi', marketplaceLimit: 'Marketplace europeo',
-    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', shippingTitle: 'Spedizione massima accettata', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
+    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', shippingTitle: 'Spedizione massima accettata', shippingSaving: '% del risparmio (sconto)', ofSaving: '% risparmio', ofItem: '% articolo', shippingCap: 'Mai oltre', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
     keepaCondition: 'Tipologia Keepa', keepaConditionDetail: 'Stessa condizione dell’avviso (nuovo, usato, Warehouse…)', checkedCart: 'Carrello controllato',
     checkedCartDetail: 'Un solo articolo per ordine',
     orderNotice: 'Ogni avviso Keepa valido avvia il controllo dell’ASIN sul marketplace indicato dal link. Il totale non può superare il prezzo dell’articolo più la spedizione massima impostata; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).',
@@ -75,7 +75,7 @@ const translations = {
     senderAutoHelp: 'Checks up to 50 messages in Keepa chats, then falls back to Telegram search. It will not choose if multiple senders match; otherwise it learns from the first valid alert in test mode.',
     privacyNote: 'Sessions and settings stay on the PC or server running the program.', saveConfiguration: 'Save settings',
     protectionEyebrow: '02 · SAFEGUARDS', activeLimits: 'Active limits', marketplaceLimit: 'European marketplace',
-    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', shippingTitle: 'Maximum shipping accepted', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
+    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', shippingTitle: 'Maximum shipping accepted', shippingSaving: '% of the saving (discount)', ofSaving: '% saving', ofItem: '% item', shippingCap: 'Never above', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
     keepaCondition: 'Keepa condition', keepaConditionDetail: 'Same condition as the alert (new, used, Warehouse…)', checkedCart: 'Cart verification', checkedCartDetail: 'One item per order',
     orderNotice: 'Each valid Keepa alert starts an ASIN check on the marketplace in its link. The order total cannot exceed the item price plus the maximum shipping set above; only an offer in the condition stated by the Keepa alert is chosen (new, Amazon, used and grade, Warehouse, refurbished).',
     connectionsEyebrow: '03 · CONNECTIONS', connectAccounts: 'Connect your accounts', initialAccess: 'Initial sign-in and verification',
@@ -405,24 +405,40 @@ function renderAmazonMarkets(markets, accessInProgress) {
 let shippingDirty = false;
 function shippingExample() {
   const it = currentLanguage === 'it';
-  const mode = document.querySelector('input[name="shippingMode"]:checked')?.value || 'percent';
-  $('#shippingPercentBox').classList.toggle('hidden', mode !== 'percent');
+  const mode = document.querySelector('input[name="shippingMode"]:checked')?.value || 'saving';
+  const num = (selector) => Number.parseFloat(($(selector).value || '0').replace(',', '.')) || 0;
+  $('#shippingSavingBox').classList.toggle('hidden', mode !== 'saving');
+  $('#shippingPercentBox').classList.toggle('hidden', mode === 'fixed');
   $('#shippingEurosBox').classList.toggle('hidden', mode !== 'fixed');
-  const value = Number.parseFloat(($(mode === 'fixed' ? '#shippingEuros' : '#shippingPercent').value || '0').replace(',', '.')) || 0;
+  const cap = num('#shippingCap');
+  const limit = (value) => (cap > 0 ? Math.min(value, cap) : value);
   const fmt = (n) => new Intl.NumberFormat(it ? 'it-IT' : 'en-GB', { style: 'currency', currency: 'EUR' }).format(n);
-  $('#shippingExample').textContent = mode === 'fixed'
-    ? (it ? `Ogni ordine accetta fino a ${fmt(value)} di spedizione.` : `Each order accepts up to ${fmt(value)} shipping.`)
-    : (it ? `Esempio: articolo 10 € → spedizione fino a ${fmt(10 * value / 100)}; articolo 200 € → fino a ${fmt(200 * value / 100)}.`
-      : `Example: 10 € item → shipping up to ${fmt(10 * value / 100)}; 200 € item → up to ${fmt(200 * value / 100)}.`);
+  let text;
+  if (mode === 'fixed') {
+    text = it ? `Ogni ordine accetta fino a ${fmt(limit(num('#shippingEuros')))} di spedizione.` : `Each order accepts up to ${fmt(limit(num('#shippingEuros')))} shipping.`;
+  } else if (mode === 'saving') {
+    const s = num('#shippingSaving'); const p = num('#shippingPercent');
+    text = it
+      ? `Esempio: da 100 € scontato a 10 € (risparmio 90 €) → spedizione fino a ${fmt(limit(90 * s / 100))}. Se Amazon non mostra il prezzo di riferimento: ${p}% dell’articolo.`
+      : `Example: 100 € discounted to 10 € (saving 90 €) → shipping up to ${fmt(limit(90 * s / 100))}. Without a reference price: ${p}% of the item.`;
+  } else {
+    const p = num('#shippingPercent');
+    text = it
+      ? `Esempio: articolo 10 € → spedizione fino a ${fmt(limit(10 * p / 100))}; articolo 200 € → fino a ${fmt(limit(200 * p / 100))}.`
+      : `Example: 10 € item → shipping up to ${fmt(limit(10 * p / 100))}; 200 € item → up to ${fmt(limit(200 * p / 100))}.`;
+  }
+  $('#shippingExample').textContent = text;
 }
 
 function renderShipping(config) {
   if (shippingDirty || document.activeElement?.closest?.('#shippingForm')) return;
-  const mode = config.shippingMode === 'fixed' ? 'fixed' : 'percent';
+  const mode = ['fixed', 'percent', 'saving'].includes(config.shippingMode) ? config.shippingMode : 'saving';
   const radio = document.querySelector(`input[name="shippingMode"][value="${mode}"]`);
   if (radio) radio.checked = true;
   $('#shippingPercent').value = String(config.shippingMaxPercent ?? 10).replace('.', ',');
   $('#shippingEuros').value = String(config.shippingMaxEur ?? 0).replace('.', ',');
+  $('#shippingSaving').value = String(config.shippingSavingPercent ?? 20).replace('.', ',');
+  $('#shippingCap').value = String(config.shippingCapEur ?? 25).replace('.', ',');
   shippingExample();
 }
 
@@ -583,9 +599,11 @@ $('#shippingForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   try {
     await api('/api/shipping', { method: 'POST', body: JSON.stringify({
-      mode: document.querySelector('input[name="shippingMode"]:checked')?.value || 'percent',
+      mode: document.querySelector('input[name="shippingMode"]:checked')?.value || 'saving',
       percent: $('#shippingPercent').value,
-      euros: $('#shippingEuros').value
+      euros: $('#shippingEuros').value,
+      savingPercent: $('#shippingSaving').value,
+      capEuros: $('#shippingCap').value
     }) });
     shippingDirty = false;
     showToast(currentLanguage === 'it' ? 'Spedizione massima salvata.' : 'Maximum shipping saved.');

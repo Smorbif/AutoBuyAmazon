@@ -189,6 +189,16 @@ async function cardPriceCents(card, currency) {
   return extractMarketplaceMinor(text, currency);
 }
 
+// Prezzo di riferimento barrato ("Prezzo consigliato", "Prezzo più basso degli ultimi 30 giorni", "Was").
+async function cardReferenceCents(card, currency) {
+  for (const selector of ['.apex-basisprice-value .a-offscreen', '.a-text-price[data-a-strike="true"] .a-offscreen', '.basisPrice .a-offscreen', '.a-text-price .a-offscreen']) {
+    const value = await card.locator(selector).first().textContent({ timeout: 500 }).catch(() => '');
+    const cents = extractMarketplaceMinor(value, currency);
+    if (cents !== null) return cents;
+  }
+  return null;
+}
+
 async function offerCards(page) {
   const cards = [];
   // Pannello "Tutte le offerte" (AOD): offerta in evidenza + altre offerte.
@@ -263,7 +273,9 @@ async function detectOffer(page, trigger) {
     if (cents === null) continue;
     if (cheapest === null || cents < cheapest) cheapest = cents;
     if (cents > trigger.maxItemCents) continue;
-    matches.push({ card: actionCard, cents });
+    const referenceCents = await cardReferenceCents(priceCard, trigger.currency)
+      ?? (fallbackPriceCard ? await cardReferenceCents(fallbackPriceCard, trigger.currency) : null);
+    matches.push({ card: actionCard, cents, referenceCents });
   }
 
   matches.sort((a, b) => a.cents - b.cents);
@@ -500,10 +512,7 @@ async function runTriggerOnPage(page, trigger) {
   if (cartTotal === null) throw new Error('Totale carrello non riconoscibile; fermo prima del checkout.');
   // Tetto del totale: prezzo dell'offerta + spedizione fino a SHIPPING_MAX_PERCENT% del prezzo dell'offerta
   // (mai meno del prezzo dell'avviso Keepa).
-  const shippingAllowance = settings.shippingMode === 'fixed'
-    ? settings.shippingMaxFixedCents
-    : Math.floor(offer.cents * settings.shippingMaxPercent / 100);
-  const allowanceRule = settings.shippingMode === 'fixed' ? 'importo fisso' : `${settings.shippingMaxPercent}% dell'articolo`;
+  const { shippingAllowance, allowanceRule } = computeShippingAllowance(offer, trigger.currency);
   const totalCap = Math.max(trigger.maxTotalCents, offer.cents + shippingAllowance);
   const capText = (total) => `${formatMarketplacePrice(total, trigger.currency)} (articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione e altri costi ${formatMarketplacePrice(Math.max(0, total - offer.cents), trigger.currency)}) oltre il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)} (spedizione accettata fino a ${formatMarketplacePrice(shippingAllowance, trigger.currency)}, ${allowanceRule})`;
   if (cartTotal > totalCap) throw new Error(`Totale carrello ${capText(cartTotal)}.`);
@@ -599,6 +608,30 @@ async function orderInHistory(page, trigger) {
   }
 }
 
+// Spedizione accettata oltre il prezzo dell'articolo, secondo la modalità scelta nel pannello.
+function computeShippingAllowance(offer, currency) {
+  let allowance;
+  let rule;
+  const saving = offer.referenceCents && offer.referenceCents > offer.cents ? offer.referenceCents - offer.cents : 0;
+  if (settings.shippingMode === 'fixed') {
+    allowance = settings.shippingMaxFixedCents;
+    rule = 'importo fisso';
+  } else if (settings.shippingMode === 'saving' && saving > 0) {
+    allowance = Math.floor(saving * settings.shippingSavingPercent / 100);
+    rule = `${settings.shippingSavingPercent}% del risparmio di ${formatMarketplacePrice(saving, currency)} (prezzo di riferimento ${formatMarketplacePrice(offer.referenceCents, currency)})`;
+  } else {
+    allowance = Math.floor(offer.cents * settings.shippingMaxPercent / 100);
+    rule = settings.shippingMode === 'saving'
+      ? `prezzo di riferimento non trovato: ${settings.shippingMaxPercent}% dell'articolo`
+      : `${settings.shippingMaxPercent}% dell'articolo`;
+  }
+  if (settings.shippingCapCents > 0 && allowance > settings.shippingCapCents) {
+    allowance = settings.shippingCapCents;
+    rule += `, limitato al tetto di ${formatMarketplacePrice(settings.shippingCapCents, currency)}`;
+  }
+  return { shippingAllowance: allowance, allowanceRule: rule };
+}
+
 const DECLINED_TEXT = /bank declined|payment (?:was )?declined|banca ha rifiutato|pagamento (?:è stato )?rifiutato|zahlung (?:wurde )?abgelehnt|bank hat .*abgelehnt|paiement (?:a été )?refus|banque a refus|pago (?:ha sido )?rechazado|banco ha rechazado|betaling (?:is )?geweigerd|płatność (?:została )?odrzucona|betalningen (?:har )?nekats/i;
 const FINISH_LATER_TEXT = /save this order and finish later|finish later|salva (?:questo |l['’])?ordine e (?:completa|termina|finisci)|completa(?:lo)? più tardi|später abschließen|bestellung speichern|terminer plus tard|enregistrer (?:cette|la) commande|finalizar (?:más tarde|despu[eé]s)|guardar (?:este |el )?pedido|later afronden|dokończ później|slutför senare/i;
 
@@ -663,7 +696,9 @@ function configView() {
     amazonHost: settings.amazonHost,
     shippingMaxPercent: settings.shippingMaxPercent,
     shippingMode: settings.shippingMode,
-    shippingMaxEur: settings.shippingMaxFixedCents / 100
+    shippingMaxEur: settings.shippingMaxFixedCents / 100,
+    shippingSavingPercent: settings.shippingSavingPercent,
+    shippingCapEur: settings.shippingCapCents / 100
   };
 }
 
@@ -713,6 +748,8 @@ async function persistConfig(input) {
     `SHIPPING_MAX_PERCENT=${settings.shippingMaxPercent}`,
     `SHIPPING_MODE=${settings.shippingMode}`,
     `SHIPPING_MAX_EUR=${settings.shippingMaxFixedCents / 100}`,
+    `SHIPPING_SAVING_PERCENT=${settings.shippingSavingPercent}`,
+    `SHIPPING_MAX_CAP_EUR=${settings.shippingCapCents / 100}`,
     ''
   ];
   await writeFile(path.resolve(projectRoot, '.env'), envLines.join('\n'), 'utf8');
@@ -864,19 +901,28 @@ const server = http.createServer(async (request, response) => {
   if (request.method === 'POST' && url.pathname === '/api/shipping') {
     try {
       const input = await readJson(request);
-      const mode = input.mode === 'fixed' ? 'fixed' : 'percent';
+      const mode = ['fixed', 'percent', 'saving'].includes(input.mode) ? input.mode : 'saving';
       const toNumber = (value) => Number.parseFloat(String(value ?? '').replace(',', '.'));
       const percent = toNumber(input.percent ?? settings.shippingMaxPercent);
       const euros = toNumber(input.euros ?? settings.shippingMaxFixedCents / 100);
       if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new Error('Inserisci una percentuale tra 0 e 100.');
       if (!Number.isFinite(euros) || euros < 0 || euros > 1000) throw new Error('Inserisci un importo tra 0 e 1000 €.');
+      const savingPercent = toNumber(input.savingPercent ?? settings.shippingSavingPercent);
+      const capEuros = toNumber(input.capEuros ?? settings.shippingCapCents / 100);
+      if (!Number.isFinite(savingPercent) || savingPercent < 0 || savingPercent > 100) throw new Error('Inserisci una percentuale del risparmio tra 0 e 100.');
+      if (!Number.isFinite(capEuros) || capEuros < 0 || capEuros > 1000) throw new Error('Inserisci un tetto tra 0 e 1000 € (0 = nessun tetto).');
+      await persistEnvValue('SHIPPING_SAVING_PERCENT', Math.round(savingPercent * 10) / 10);
+      await persistEnvValue('SHIPPING_MAX_CAP_EUR', Math.round(capEuros * 100) / 100);
       await persistEnvValue('SHIPPING_MODE', mode);
       await persistEnvValue('SHIPPING_MAX_PERCENT', Math.round(percent * 10) / 10);
       await persistEnvValue('SHIPPING_MAX_EUR', Math.round(euros * 100) / 100);
       reloadSettings();
+      const capText = settings.shippingCapCents > 0 ? `, mai oltre ${formatMarketplacePrice(settings.shippingCapCents, 'EUR')}` : '';
       logActivity('success', settings.shippingMode === 'fixed'
-        ? `Spedizione massima impostata a ${formatMarketplacePrice(settings.shippingMaxFixedCents, 'EUR')} fissi per ordine.`
-        : `Spedizione massima impostata al ${settings.shippingMaxPercent}% del prezzo dell'articolo.`);
+        ? `Spedizione massima impostata a ${formatMarketplacePrice(settings.shippingMaxFixedCents, 'EUR')} fissi per ordine${capText}.`
+        : settings.shippingMode === 'saving'
+          ? `Spedizione massima impostata al ${settings.shippingSavingPercent}% del risparmio (senza prezzo di riferimento: ${settings.shippingMaxPercent}% dell'articolo)${capText}.`
+          : `Spedizione massima impostata al ${settings.shippingMaxPercent}% del prezzo dell'articolo${capText}.`);
       return sendJson(response, 200, configView());
     } catch (error) {
       return sendJson(response, 400, { error: error.message });
