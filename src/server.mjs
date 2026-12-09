@@ -253,6 +253,9 @@ async function detectOffer(page, trigger) {
     throw new Error(`Amazon non ha mostrato offerte riconoscibili; nessun acquisto eseguito.${debug ? ` Schermata salvata in ${debug}.` : ''}`);
   }
 
+  // Tolleranza: piccole differenze di prezzo (arrotondamenti, pochi centesimi) non fanno perdere l'offerta.
+  const itemCap = trigger.maxItemCents + Math.floor(trigger.maxItemCents * settings.priceTolerancePercent / 100);
+  trigger.itemCapCents = itemCap;
   const matches = [];
   let cheapest = null;
   let skippedByCondition = 0;
@@ -272,7 +275,7 @@ async function detectOffer(page, trigger) {
     if (cents === null && fallbackPriceCard) cents = await cardPriceCents(fallbackPriceCard, trigger.currency);
     if (cents === null) continue;
     if (cheapest === null || cents < cheapest) cheapest = cents;
-    if (cents > trigger.maxItemCents) continue;
+    if (cents > itemCap) continue;
     const referenceCents = await cardReferenceCents(priceCard, trigger.currency)
       ?? (fallbackPriceCard ? await cardReferenceCents(fallbackPriceCard, trigger.currency) : null);
     matches.push({ card: actionCard, cents, referenceCents });
@@ -286,7 +289,7 @@ async function detectOffer(page, trigger) {
     }
     const seen = cheapest === null ? `nessun prezzo leggibile${wanted}` : `migliore offerta vista ${formatMarketplacePrice(cheapest, trigger.currency)}${wanted}`;
     const debug = cheapest === null ? await saveOfferDebug(page, trigger) : null;
-    throw new Error(`Nessuna offerta del prodotto è disponibile entro il prezzo indicato da Keepa (${seen}).${debug ? ` Schermata salvata in ${debug}.` : ''}`);
+    throw new Error(`Nessuna offerta del prodotto è disponibile entro il prezzo indicato da Keepa${settings.priceTolerancePercent ? ` più ${settings.priceTolerancePercent}% di tolleranza (${formatMarketplacePrice(itemCap, trigger.currency)})` : ''} (${seen}).${debug ? ` Schermata salvata in ${debug}.` : ''}`);
   }
   return matches[0];
 }
@@ -484,7 +487,9 @@ async function runTriggerOnPage(page, trigger) {
     console.warn(`[${trigger.notificationId}] ${message}`);
   }
 
-  const productTitle = (await page.locator('#productTitle').first().innerText({ timeout: 3000 }).catch(() => '')).trim();
+  // Su una VPS lenta il titolo può comparire dopo qualche secondo.
+  let productTitle = (await page.locator('#productTitle').first().innerText({ timeout: 10000 }).catch(() => '')).trim()
+    || (await page.title().catch(() => '')).replace(/\s*[:|-]\s*Amazon\.[a-z.]+.*$/i, '').replace(/^Amazon\.[a-z.]+\s*[:|-]\s*/i, '').trim();
   trigger.productTitle = productTitle.slice(0, 200);
   const offer = await detectOffer(page, trigger);
   trigger.offerCents = offer.cents;
@@ -506,6 +511,13 @@ async function runTriggerOnPage(page, trigger) {
     await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
   }
   await ensureSingleTargetInCart(page, trigger);
+  // Titolo come appare nel carrello (appena verificato): serve per riconoscere l'articolo nel checkout.
+  const cartTitle = (await page.locator('#sc-active-cart .sc-list-item .sc-product-title, #sc-active-cart .sc-list-item .a-truncate-full, #sc-active-cart .sc-list-item a[href*="/dp/"] span').first()
+    .textContent({ timeout: 3000 }).catch(() => '') || '').trim();
+  if (!productTitle && cartTitle) {
+    productTitle = cartTitle;
+    trigger.productTitle = cartTitle.slice(0, 200);
+  }
   await setTargetQuantityToOne(page, trigger);
 
   const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
@@ -521,8 +533,19 @@ async function runTriggerOnPage(page, trigger) {
   if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
   await checkoutButton.click();
   await page.waitForLoadState('domcontentloaded').catch(() => {});
-  // Il riepilogo del checkout si carica in modo asincrono: aspetta il pulsante finale.
-  await page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: 25000 }).catch(() => {});
+  // Pagine intermedie ("Ti serve altro?" / "Need anything else?", offerte aggiuntive): si prosegue al checkout.
+  const CONTINUE_TEXT = /continue to checkout|proceed to checkout|procedi al checkout|continua (?:al|con il) checkout|procedi all.ordine|weiter zur kasse|zur kasse gehen|continuer vers (?:le paiement|la caisse)|passer (?:à la caisse|la commande)|continuar (?:con el pago|al pago)|tramitar pedido|doorgaan naar afrekenen|przejdź do kasy|fortsätt till kassan|no,? thanks|no,? grazie|nein,? danke|non,? merci|no,? gracias/i;
+  for (let step = 0; step < 3; step += 1) {
+    await page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: step === 0 ? 15000 : 20000 }).catch(() => {});
+    if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) break;
+    const next = page.locator('input[type="submit"], button, a.a-button-text, span.a-button-inner, a').filter({ hasText: CONTINUE_TEXT }).first();
+    const nextByRole = page.getByRole('button', { name: CONTINUE_TEXT }).first();
+    const target = (await nextByRole.count().catch(() => 0)) ? nextByRole : next;
+    if (!(await target.count().catch(() => 0))) break;
+    logActivity('info', `Checkout di ${trigger.asin}: pagina intermedia di Amazon, premo "Continua al checkout".`);
+    await target.click().catch(() => {});
+    await page.waitForLoadState('domcontentloaded').catch(() => {});
+  }
   await page.waitForTimeout(1500);
 
   if (/\/ap\/signin|\/signin|\/ap\/mfa|\/ap\/cvf/i.test(page.url())) {
@@ -533,11 +556,18 @@ async function runTriggerOnPage(page, trigger) {
   // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, ASIN nell'HTML o titolo del prodotto.
   const hasLink = await page.locator(`a[href*="${trigger.asin}"], [data-asin="${trigger.asin}"]`).count().catch(() => 0);
   const hasAsin = hasLink || (await page.content().catch(() => '')).includes(trigger.asin);
-  const titleKey = normalizeText(productTitle).slice(0, 35);
-  const hasTitle = titleKey.length >= 12 && summaryText.includes(titleKey);
+  const titleMatches = (title) => {
+    const key = normalizeText(title).slice(0, 25);
+    return key.length >= 12 && summaryText.includes(key);
+  };
+  const hasTitle = titleMatches(productTitle) || titleMatches(cartTitle);
   if (!hasAsin && !hasTitle) {
-    await page.screenshot({ path: path.join(settings.dataDir, `checkout-debug-${trigger.asin}.png`) }).catch(() => {});
-    throw new Error('Nel riepilogo checkout non trovo né l’ASIN né il titolo del prodotto; ordine non inviato. Articolo lasciato nel carrello.');
+    // Solo sul vero riepilogo (c'è il pulsante finale): il carrello appena verificato contiene solo questo ASIN,
+    // quindi si procede con i controlli sul totale. Su qualsiasi altra pagina ci si ferma.
+    if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0))) {
+      throw new Error('Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
+    }
+    logActivity('warning', `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
   }
   const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
   if (finalTotal === null) throw new Error('Totale finale non riconoscibile; ordine non inviato.');
@@ -698,7 +728,8 @@ function configView() {
     shippingMode: settings.shippingMode,
     shippingMaxEur: settings.shippingMaxFixedCents / 100,
     shippingSavingPercent: settings.shippingSavingPercent,
-    shippingCapEur: settings.shippingCapCents / 100
+    shippingCapEur: settings.shippingCapCents / 100,
+    priceTolerancePercent: settings.priceTolerancePercent
   };
 }
 
@@ -750,6 +781,7 @@ async function persistConfig(input) {
     `SHIPPING_MAX_EUR=${settings.shippingMaxFixedCents / 100}`,
     `SHIPPING_SAVING_PERCENT=${settings.shippingSavingPercent}`,
     `SHIPPING_MAX_CAP_EUR=${settings.shippingCapCents / 100}`,
+    `PRICE_TOLERANCE_PERCENT=${settings.priceTolerancePercent}`,
     ''
   ];
   await writeFile(path.resolve(projectRoot, '.env'), envLines.join('\n'), 'utf8');
@@ -911,13 +943,17 @@ const server = http.createServer(async (request, response) => {
       const capEuros = toNumber(input.capEuros ?? settings.shippingCapCents / 100);
       if (!Number.isFinite(savingPercent) || savingPercent < 0 || savingPercent > 100) throw new Error('Inserisci una percentuale del risparmio tra 0 e 100.');
       if (!Number.isFinite(capEuros) || capEuros < 0 || capEuros > 1000) throw new Error('Inserisci un tetto tra 0 e 1000 € (0 = nessun tetto).');
+      const tolerance = toNumber(input.tolerancePercent ?? settings.priceTolerancePercent);
+      if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 20) throw new Error('Inserisci una tolleranza tra 0 e 20%.');
+      await persistEnvValue('PRICE_TOLERANCE_PERCENT', Math.round(tolerance * 10) / 10);
       await persistEnvValue('SHIPPING_SAVING_PERCENT', Math.round(savingPercent * 10) / 10);
       await persistEnvValue('SHIPPING_MAX_CAP_EUR', Math.round(capEuros * 100) / 100);
       await persistEnvValue('SHIPPING_MODE', mode);
       await persistEnvValue('SHIPPING_MAX_PERCENT', Math.round(percent * 10) / 10);
       await persistEnvValue('SHIPPING_MAX_EUR', Math.round(euros * 100) / 100);
       reloadSettings();
-      const capText = settings.shippingCapCents > 0 ? `, mai oltre ${formatMarketplacePrice(settings.shippingCapCents, 'EUR')}` : '';
+      const capText = (settings.shippingCapCents > 0 ? `, mai oltre ${formatMarketplacePrice(settings.shippingCapCents, 'EUR')}` : '')
+        + `; tolleranza sul prezzo dell'articolo ${settings.priceTolerancePercent}%`;
       logActivity('success', settings.shippingMode === 'fixed'
         ? `Spedizione massima impostata a ${formatMarketplacePrice(settings.shippingMaxFixedCents, 'EUR')} fissi per ordine${capText}.`
         : settings.shippingMode === 'saving'
