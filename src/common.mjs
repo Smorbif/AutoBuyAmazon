@@ -100,7 +100,9 @@ export function reloadSettings() {
     buyNowFastPath: !/^false$/i.test(process.env.BUY_NOW_FAST_PATH || 'true'),
     blockImages: !/^false$/i.test(process.env.BLOCK_IMAGES || 'true'),
     // "Iscriviti e risparmia" se più conveniente (frequenza 6 mesi) e annullamento dell'abbonamento dopo l'ordine.
-    subscribeSave: /^true$/i.test(process.env.SUBSCRIBE_SAVE || 'false'),
+    subscribeSave: !/^false$/i.test(process.env.SUBSCRIBE_SAVE || 'true'),
+    // Coupon della pagina prodotto: attivati e considerati nel confronto con il prezzo dell'avviso.
+    applyCoupons: !/^false$/i.test(process.env.APPLY_COUPONS || 'true'),
     subscribeCancel: /^true$/i.test(process.env.SUBSCRIBE_CANCEL || 'false'),
     priceTolerancePercent: Math.min(20, Math.max(0, Number.parseFloat(process.env.PRICE_TOLERANCE_PERCENT ?? '2') || 0)),
     shippingMaxFixedCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_EUR ?? '0') || 0)) * 100),
