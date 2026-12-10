@@ -265,6 +265,8 @@ async function detectOffer(page, trigger) {
   // Tolleranza: piccole differenze di prezzo (arrotondamenti, pochi centesimi) non fanno perdere l'offerta.
   const itemCap = trigger.maxItemCents + Math.floor(trigger.maxItemCents * settings.priceTolerancePercent / 100);
   trigger.itemCapCents = itemCap;
+  // Coupon della pagina prodotto: vale per l'offerta in evidenza (Buy Box).
+  const coupon = settings.applyCoupons ? await readCoupon(page, trigger.currency) : null;
   const matches = [];
   let cheapest = null;
   let skippedByCondition = 0;
@@ -283,14 +285,18 @@ async function detectOffer(page, trigger) {
     let cents = await cardPriceCents(priceCard, trigger.currency);
     if (cents === null && fallbackPriceCard) cents = await cardPriceCents(fallbackPriceCard, trigger.currency);
     if (cents === null) continue;
-    if (cheapest === null || cents < cheapest) cheapest = cents;
-    if (cents > itemCap) continue;
+    // Prezzo effettivo: con il coupon (solo offerta in evidenza) il confronto con l'avviso usa il prezzo scontato.
+    const couponCents = coupon && offerCondition.featured ? Math.min(cents - 1, couponValueCents(coupon, cents)) : 0;
+    const effective = cents - Math.max(0, couponCents);
+    if (cheapest === null || effective < cheapest) cheapest = effective;
+    if (effective > itemCap) continue;
     const referenceCents = await cardReferenceCents(priceCard, trigger.currency)
       ?? (fallbackPriceCard ? await cardReferenceCents(fallbackPriceCard, trigger.currency) : null);
-    matches.push({ card: actionCard, cents, referenceCents, featured: offerCondition.featured });
+    matches.push({ card: actionCard, cents, referenceCents, featured: offerCondition.featured,
+      couponCents: Math.max(0, couponCents), effectiveCents: effective, coupon: couponCents > 0 ? coupon : null });
   }
 
-  matches.sort((a, b) => a.cents - b.cents);
+  matches.sort((a, b) => a.effectiveCents - b.effectiveCents);
   if (matches.length === 0) {
     const wanted = trigger.condition?.kind && trigger.condition.kind !== 'any' ? `, condizione ${describeCondition(trigger.condition)}` : '';
     if (cheapest === null && skippedByCondition) {
@@ -460,6 +466,25 @@ async function runTrigger(trigger) {
   const page = await browserContext.newPage();
   try {
     const result = await runTriggerOnPage(page, trigger);
+    if (trigger.usedSubscribe && ['ordered', 'payment_declined', 'order_unconfirmed'].includes(result.status)) {
+      result.subscribeSave = true;
+      if (settings.subscribeCancel) {
+        const cancelled = await cancelSubscription(page, trigger);
+        result.subscriptionActive = !cancelled;
+        if (cancelled) {
+          result.note = [result.note, 'Ordinato con "Iscriviti e risparmia": abbonamento annullato subito dopo l\'ordine.'].filter(Boolean).join(' ');
+          logActivity('success', `Abbonamento "Iscriviti e risparmia" di ${trigger.asin} annullato dopo l'ordine.`);
+        } else {
+          result.debugImage = result.debugImage || await saveDebugScreenshot(page, trigger.notificationId);
+          result.note = [result.note, 'Abbonamento "Iscriviti e risparmia" ancora attivo (frequenza 6 mesi): annullalo da Account > Iscriviti e risparmia.'].filter(Boolean).join(' ');
+          logActivity('warning', `Abbonamento "Iscriviti e risparmia" di ${trigger.asin} NON annullato automaticamente: annullalo a mano da Iscriviti e risparmia.`);
+        }
+      } else {
+        result.subscriptionActive = true;
+        result.note = [result.note, 'Ordinato con "Iscriviti e risparmia": abbonamento attivo con frequenza 6 mesi, ricordati di annullarlo da Account > Iscriviti e risparmia.'].filter(Boolean).join(' ');
+        logActivity('success', `Ordine di ${trigger.asin} con "Iscriviti e risparmia" (6 mesi): ricordati di annullare l'abbonamento.`);
+      }
+    }
     return result;
   } catch (error) {
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
@@ -508,15 +533,35 @@ async function runTriggerOnPage(page, trigger) {
 
   if (!settings.autoBuy) return { status: 'dry_run', offerCents: offer.cents };
 
+  // "Iscriviti e risparmia": se per l'offerta in evidenza costa meno dell'acquisto singolo (ed è entro i limiti),
+  // si sceglie l'abbonamento con frequenza 6 mesi; dopo l'ordine l'abbonamento viene annullato.
+  if (offer.coupon && offer.featured) {
+    logActivity('info', `Coupon trovato per ${trigger.asin}: ${offer.coupon.text} (prezzo con coupon ${formatMarketplacePrice(offer.effectiveCents, trigger.currency)}).`);
+    await applyCoupon(page, trigger);
+  }
+  let usedSubscribe = false;
+  if (settings.subscribeSave && offer.featured) {
+    const sns = await trySubscribeAndSave(page, trigger, offer);
+    if (sns === 'used') {
+      usedSubscribe = true;
+      trigger.usedSubscribe = true;
+    } else if (sns === 'fallback') {
+      await page.goto(offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      const again = await detectOffer(page, trigger);
+      Object.assign(offer, { card: again.card, cents: again.cents, effectiveCents: again.effectiveCents, couponCents: again.couponCents });
+    }
+  }
+
   // Tetto del totale: prezzo dell'offerta + spedizione accettata (mai meno del prezzo dell'avviso Keepa).
   const { shippingAllowance, allowanceRule } = computeShippingAllowance(offer, trigger.currency);
-  const totalCap = Math.max(trigger.maxTotalCents, offer.cents + shippingAllowance);
+  // Con il coupon il tetto usa il prezzo scontato: se il coupon non viene applicato, il totale lo supera e ci si ferma.
+  const totalCap = Math.max(trigger.maxTotalCents, (offer.effectiveCents ?? offer.cents) + shippingAllowance);
   const capText = (total) => `${formatMarketplacePrice(total, trigger.currency)} (articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione e altri costi ${formatMarketplacePrice(Math.max(0, total - offer.cents), trigger.currency)}) oltre il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)} (spedizione accettata fino a ${formatMarketplacePrice(shippingAllowance, trigger.currency)}, ${allowanceRule})`;
   let cartTitle = '';
 
   // Percorso veloce: l'offerta scelta è quella in evidenza (Buy Box) → "Compra ora" porta direttamente
   // al checkout con solo questo articolo, senza passare dal carrello.
-  const buyNowResult = offer.featured && settings.buyNowFastPath ? await tryBuyNow(page, trigger) : 'skipped';
+  const buyNowResult = !usedSubscribe && offer.featured && settings.buyNowFastPath ? await tryBuyNow(page, trigger) : 'skipped';
   const usedBuyNow = buyNowResult === 'used';
   if (!usedBuyNow && buyNowResult === 'fallback') {
     // "Compra ora" premuto ma non utilizzabile: si ricarica la pagina offerte e si rilegge l'offerta.
@@ -524,9 +569,14 @@ async function runTriggerOnPage(page, trigger) {
     const again = await detectOffer(page, trigger);
     offer.card = again.card;
   }
-  if (!usedBuyNow) {
+  if (!usedBuyNow && !usedSubscribe) {
     let addButton = offer.card.getByRole('button', { name: ADD_TO_CART_NAME }).first();
     if (!(await addButton.count().catch(() => 0))) addButton = offer.card.locator('input[name="submit.addToCart"], #add-to-cart-button').first();
+    if (offer.featured && !(await addButton.isVisible().catch(() => false))) {
+      // Pannello offerte chiuso (coupon / Compra ora): si usa il pulsante principale della pagina prodotto.
+      const main = page.locator('#add-to-cart-button, input[name="submit.add-to-cart"]').first();
+      if (await main.isVisible().catch(() => false)) addButton = main;
+    }
     if (!(await addButton.count().catch(() => 0))) throw new Error('Nessun pulsante Aggiungi al carrello riconosciuto dentro l’offerta; nessun ordine eseguito.');
     await addButton.click();
     trigger.addedToCart = true;
@@ -593,8 +643,8 @@ async function runTriggerOnPage(page, trigger) {
     if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0))) {
       throw new Error('Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
     }
-    logActivity('warning', usedBuyNow
-      ? `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché "Compra ora" acquista solo l'articolo della pagina prodotto.`
+    logActivity('warning', usedBuyNow || usedSubscribe
+      ? `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il percorso diretto acquista solo l'articolo della pagina prodotto.`
       : `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
   }
   const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
@@ -661,6 +711,140 @@ async function orderInHistory(page, trigger) {
     if (links > 0) return true;
     const html = await page.content().catch(() => '');
     return html.includes(trigger.asin);
+  } catch {
+    return false;
+  }
+}
+
+// Coupon "Applica coupon da 2 €" / "Risparmia il 10% con coupon" nella pagina prodotto.
+const COUPON_TEXT = /coupon|cupón|cupon|gutschein|bon de réduction/i;
+async function readCoupon(page, currency) {
+  const box = page.locator('#promoPriceBlockMessage_feature_div, #vpcButton, [id*="couponText"], [id*="coupon" i]').filter({ hasText: COUPON_TEXT }).first();
+  if (!(await box.count().catch(() => 0))) return null;
+  const text = (await box.innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ');
+  const percent = text.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
+  if (percent) return { percent: Number(percent[1].replace(',', '.')), text: text.slice(0, 120) };
+  const amount = extractMarketplaceMinor(text, currency);
+  return amount ? { cents: amount, text: text.slice(0, 120) } : null;
+}
+
+function couponValueCents(coupon, priceCents) {
+  if (!coupon) return 0;
+  return coupon.cents ? coupon.cents : Math.floor(priceCents * coupon.percent / 100);
+}
+
+// Spunta la casella del coupon (se non è già applicato). Restituisce true se risulta applicato.
+async function applyCoupon(page, trigger) {
+  const box = page.locator('#promoPriceBlockMessage_feature_div, #vpcButton, [id*="couponText"], [id*="coupon" i]').filter({ hasText: COUPON_TEXT }).first();
+  if (!(await box.count().catch(() => 0))) return false;
+  const already = /applicato|applied|angewendet|appliqué|aplicado|toegepast|zastosowan|tillämpad/i.test(await box.innerText({ timeout: 1000 }).catch(() => ''));
+  if (already) return true;
+  const checkbox = box.locator('input[type="checkbox"], label, .a-checkbox, a').first();
+  await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
+  await page.keyboard.press('Escape').catch(() => {});
+  await (await checkbox.count().catch(() => 0) ? checkbox : box).click({ timeout: 5000 }).catch(() => {});
+  await page.waitForTimeout(1200);
+  const applied = /applicato|applied|angewendet|appliqué|aplicado|toegepast|zastosowan|tillämpad/i.test(await box.innerText({ timeout: 1000 }).catch(() => ''))
+    || await box.locator('input[type="checkbox"]:checked').count().catch(() => 0) > 0;
+  logActivity(applied ? 'success' : 'warning', applied
+    ? `Coupon applicato per ${trigger.asin}.`
+    : `Coupon per ${trigger.asin} non confermato: il controllo sul totale del checkout verificherà lo sconto.`);
+  return applied;
+}
+
+const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
+const SNS_SUBMIT = /iscriviti ora|subscribe now|set up now|configura ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu/i;
+const SIX_MONTHS = /^\s*(?:ogni\s*)?6\s*mesi|^\s*(?:every\s*)?6\s*months|^\s*(?:alle\s*)?6\s*monate|^\s*(?:tous les\s*)?6\s*mois|^\s*(?:cada\s*)?6\s*meses|6\s*maanden|6\s*miesi|6\s*månader/i;
+
+// Prova "Iscriviti e risparmia" sulla pagina prodotto. Esito: 'used' (al checkout con l'abbonamento),
+// 'skipped' (non disponibile o non conveniente, pagina intatta), 'fallback' (interazione iniziata ma non riuscita).
+async function trySubscribeAndSave(page, trigger, offer) {
+  const priceNode = page.locator('#sns-base-price .a-offscreen, #snsAccordionRowMiddle .a-price:not(.a-text-price) .a-offscreen, [id*="snsAccordionRow"] .a-price:not(.a-text-price) .a-offscreen, #sns-base-price').first();
+  if (!(await priceNode.count().catch(() => 0))) return 'skipped';
+  const snsCents = extractMarketplaceMinor(await priceNode.textContent().catch(() => ''), trigger.currency);
+  // Confronto con l'acquisto singolo al netto del coupon: se il coupon lo rende più conveniente, niente abbonamento.
+  const oneTimeCents = offer.effectiveCents ?? offer.cents;
+  if (snsCents === null || snsCents >= oneTimeCents) {
+    if (snsCents !== null && offer.couponCents) logActivity('info', `Iscriviti e risparmia (${formatMarketplacePrice(snsCents, trigger.currency)}) non conviene: l'acquisto singolo con coupon costa ${formatMarketplacePrice(oneTimeCents, trigger.currency)}.`);
+    return 'skipped';
+  }
+  try {
+    await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
+    await page.keyboard.press('Escape').catch(() => {});
+    // Seleziona la riga "Iscriviti e risparmia".
+    const row = page.locator('#snsAccordionRowMiddle, [id*="snsAccordionRow"] .a-accordion-row, [id*="snsAccordionRow"]').first();
+    const label = page.locator('label, span, a, h5').filter({ hasText: SNS_LABEL }).first();
+    await ((await row.count().catch(() => 0)) ? row : label).click({ timeout: 5000 });
+    await page.waitForTimeout(800);
+    // Frequenza: 6 mesi (o la più lunga disponibile).
+    let frequencyText = '';
+    const select = page.locator('select[name*="requency" i], select[id*="rcxsubsOption" i], select[id*="frequency" i], select[name*="subscription" i]').first();
+    if (await select.count().catch(() => 0)) {
+      const options = await select.locator('option').evaluateAll((items) => items.map((option) => ({ value: option.value, text: option.textContent || '' })));
+      const pick = options.find((option) => /6/.test(option.text) && SIX_MONTHS.test(option.text.trim())) || options[options.length - 1];
+      if (pick) await select.selectOption(pick.value).catch(() => {});
+      frequencyText = await select.evaluate((element) => element.options[element.selectedIndex]?.textContent || '').catch(() => '');
+    } else {
+      // Menu a tendina Amazon (non <select>): apre e sceglie "6 mesi".
+      const dropdown = page.locator('[id*="rcxsubsOption" i] .a-dropdown-prompt, [id*="frequency" i] .a-dropdown-prompt').first();
+      if (await dropdown.count().catch(() => 0)) {
+        await dropdown.click().catch(() => {});
+        await page.locator('.a-popover a, .a-dropdown-item a, li a').filter({ hasText: SIX_MONTHS }).first().click({ timeout: 3000 }).catch(() => {});
+      }
+    }
+    const chosen = normalizeText(frequencyText || await page.locator('[id*="rcxsubsOption" i], [id*="frequency" i]').first().innerText({ timeout: 1000 }).catch(() => ''));
+    if (!/6/.test(chosen)) logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: frequenza di 6 mesi non confermata, controlla l'abbonamento.`);
+    const submit = page.locator('#rcx-subscribe-submit-button-announce, #rcx-subscribe-submit-button input, input[name*="subscribe" i], button, input[type="submit"]').filter({ hasText: SNS_SUBMIT }).first();
+    const submitByRole = page.getByRole('button', { name: SNS_SUBMIT }).first();
+    const target = (await submitByRole.count().catch(() => 0)) ? submitByRole : submit;
+    if (!(await target.count().catch(() => 0))) return 'fallback';
+    logActivity('info', `Ordine di ${trigger.asin}: "Iscriviti e risparmia" a ${formatMarketplacePrice(snsCents, trigger.currency)} invece di ${formatMarketplacePrice(oneTimeCents, trigger.currency)}, frequenza 6 mesi.`);
+    await target.click({ timeout: 10000 });
+    const deadline = Date.now() + 25000;
+    while (Date.now() < deadline) {
+      if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) break;
+      if (/\/(?:checkout|gp\/buy)\//i.test(page.url())) break;
+      await page.waitForTimeout(400);
+    }
+    if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) && !/\/(?:checkout|gp\/buy)\//i.test(page.url())) return 'fallback';
+    offer.cents = snsCents;
+    offer.effectiveCents = snsCents;
+    trigger.offerCents = snsCents;
+    return 'used';
+  } catch {
+    return 'fallback';
+  }
+}
+
+// Dopo l'ordine: annulla l'abbonamento "Iscriviti e risparmia" appena creato. Restituisce true se annullato.
+async function cancelSubscription(page, trigger) {
+  const base = amazonBaseUrl(trigger.marketplaceHost);
+  const CANCEL = /annulla (?:l.)?(?:iscrizione|abbonamento)|cancel subscription|abonnement kündigen|kündigen|annuler (?:l.)?abonnement|cancelar (?:la )?suscripción|abonnement opzeggen|anuluj subskrypcję|avsluta prenumeration/i;
+  try {
+    await page.goto(`${base}/auto-deliveries/subscriptionList?shipId=&ref_=mys_nav_op_D`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.waitForTimeout(2500);
+    // Scheda dell'abbonamento con questo ASIN (link prodotto) o con il titolo.
+    const key = normalizeText(trigger.productTitle || '').slice(0, 25);
+    const cards = page.locator('[class*="subscription-card"], [data-asin], .a-box, .a-section').filter({ has: page.locator(`a[href*="${trigger.asin}"]`) });
+    let card = cards.first();
+    if (!(await card.count().catch(() => 0)) && key.length >= 12) {
+      card = page.locator('[class*="subscription-card"], .a-box').filter({ hasText: new RegExp(key.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
+    }
+    if (!(await card.count().catch(() => 0))) return false;
+    await card.click().catch(() => {});
+    await page.waitForTimeout(1500);
+    const cancelLink = page.locator('a, button, span.a-button-inner, input[type="submit"]').filter({ hasText: CANCEL }).first();
+    if (!(await cancelLink.count().catch(() => 0))) return false;
+    await cancelLink.click().catch(() => {});
+    await page.waitForTimeout(1500);
+    // Conferma dell'annullamento (seconda richiesta di Amazon).
+    const confirm = page.locator('input[type="submit"], button, span.a-button-inner').filter({ hasText: CANCEL }).first();
+    if (await confirm.count().catch(() => 0)) {
+      await confirm.click().catch(() => {});
+      await page.waitForTimeout(2000);
+    }
+    const text = normalizeText(await page.locator('body').innerText().catch(() => ''));
+    return /annullat|cancell?ed|gekündigt|annul[ée]|cancelad|opgezegd|anulowan|avslutad/i.test(text);
   } catch {
     return false;
   }
@@ -787,7 +971,9 @@ function configView() {
     shippingMaxEur: settings.shippingMaxFixedCents / 100,
     shippingSavingPercent: settings.shippingSavingPercent,
     shippingCapEur: settings.shippingCapCents / 100,
-    priceTolerancePercent: settings.priceTolerancePercent
+    priceTolerancePercent: settings.priceTolerancePercent,
+    subscribeSave: settings.subscribeSave,
+    subscribeCancel: settings.subscribeCancel
   };
 }
 
@@ -840,6 +1026,8 @@ async function persistConfig(input) {
     `SHIPPING_SAVING_PERCENT=${settings.shippingSavingPercent}`,
     `SHIPPING_MAX_CAP_EUR=${settings.shippingCapCents / 100}`,
     `PRICE_TOLERANCE_PERCENT=${settings.priceTolerancePercent}`,
+    `SUBSCRIBE_SAVE=${settings.subscribeSave}`,
+    `SUBSCRIBE_CANCEL=${settings.subscribeCancel}`,
     ''
   ];
   await writeFile(path.resolve(projectRoot, '.env'), envLines.join('\n'), 'utf8');
@@ -1004,6 +1192,8 @@ const server = http.createServer(async (request, response) => {
       const tolerance = toNumber(input.tolerancePercent ?? settings.priceTolerancePercent);
       if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 20) throw new Error('Inserisci una tolleranza tra 0 e 20%.');
       await persistEnvValue('PRICE_TOLERANCE_PERCENT', Math.round(tolerance * 10) / 10);
+      if (typeof input.subscribeSave === 'boolean') await persistEnvValue('SUBSCRIBE_SAVE', input.subscribeSave);
+      if (typeof input.subscribeCancel === 'boolean') await persistEnvValue('SUBSCRIBE_CANCEL', input.subscribeCancel);
       await persistEnvValue('SHIPPING_SAVING_PERCENT', Math.round(savingPercent * 10) / 10);
       await persistEnvValue('SHIPPING_MAX_CAP_EUR', Math.round(capEuros * 100) / 100);
       await persistEnvValue('SHIPPING_MODE', mode);
@@ -1011,7 +1201,8 @@ const server = http.createServer(async (request, response) => {
       await persistEnvValue('SHIPPING_MAX_EUR', Math.round(euros * 100) / 100);
       reloadSettings();
       const capText = (settings.shippingCapCents > 0 ? `, mai oltre ${formatMarketplacePrice(settings.shippingCapCents, 'EUR')}` : '')
-        + `; tolleranza sul prezzo dell'articolo ${settings.priceTolerancePercent}%`;
+        + `; tolleranza sul prezzo dell'articolo ${settings.priceTolerancePercent}%`
+        + `; Iscriviti e risparmia ${settings.subscribeSave ? `attivo${settings.subscribeCancel ? ' (abbonamento annullato dopo l\'ordine)' : ''}` : 'disattivato'}`;
       logActivity('success', settings.shippingMode === 'fixed'
         ? `Spedizione massima impostata a ${formatMarketplacePrice(settings.shippingMaxFixedCents, 'EUR')} fissi per ordine${capText}.`
         : settings.shippingMode === 'saving'

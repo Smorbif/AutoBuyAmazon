@@ -16,7 +16,7 @@ const translations = {
     senderAutoHelp: 'Legge fino a 50 messaggi nelle chat Keepa e usa la ricerca Telegram come ripiego. Se trova più mittenti non ne sceglie uno; senza corrispondenze apprende il primo avviso valido in modalità prova.',
     privacyNote: 'Sessioni e configurazione restano sul PC o server che ospita il programma.', saveConfiguration: 'Salva configurazione',
     protectionEyebrow: '02 · PROTEZIONI', activeLimits: 'Limiti attivi', marketplaceLimit: 'Marketplace europeo',
-    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', toleranceTitle: 'Tolleranza sul prezzo dell’articolo', shippingTitle: 'Spedizione massima accettata', shippingSaving: '% del risparmio (sconto)', ofSaving: '% risparmio', ofItem: '% articolo', shippingCap: 'Mai oltre', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
+    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', toleranceTitle: 'Tolleranza sul prezzo dell’articolo', snsTitle: 'Iscriviti e risparmia se costa meno', snsDetail: 'Solo per l’offerta in evidenza; frequenza 6 mesi. L’abbonamento resta attivo: annullalo tu da Account › Iscriviti e risparmia. I coupon della pagina vengono sempre attivati e confrontati.', shippingTitle: 'Spedizione massima accettata', shippingSaving: '% del risparmio (sconto)', ofSaving: '% risparmio', ofItem: '% articolo', shippingCap: 'Mai oltre', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
     keepaCondition: 'Tipologia Keepa', keepaConditionDetail: 'Stessa condizione dell’avviso (nuovo, usato, Warehouse…)', checkedCart: 'Carrello controllato',
     checkedCartDetail: 'Un solo articolo per ordine',
     orderNotice: 'Ogni avviso Keepa valido avvia il controllo dell’ASIN sul marketplace indicato dal link. Il totale non può superare il prezzo dell’articolo più la spedizione massima impostata; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).',
@@ -75,7 +75,7 @@ const translations = {
     senderAutoHelp: 'Checks up to 50 messages in Keepa chats, then falls back to Telegram search. It will not choose if multiple senders match; otherwise it learns from the first valid alert in test mode.',
     privacyNote: 'Sessions and settings stay on the PC or server running the program.', saveConfiguration: 'Save settings',
     protectionEyebrow: '02 · SAFEGUARDS', activeLimits: 'Active limits', marketplaceLimit: 'European marketplace',
-    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', toleranceTitle: 'Tolerance on the item price', shippingTitle: 'Maximum shipping accepted', shippingSaving: '% of the saving (discount)', ofSaving: '% saving', ofItem: '% item', shippingCap: 'Never above', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
+    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', toleranceTitle: 'Tolerance on the item price', snsTitle: 'Subscribe & Save when cheaper', snsDetail: 'Featured offer only; every 6 months. The subscription stays active: cancel it yourself from Account › Subscribe & Save.', shippingTitle: 'Maximum shipping accepted', shippingSaving: '% of the saving (discount)', ofSaving: '% saving', ofItem: '% item', shippingCap: 'Never above', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
     keepaCondition: 'Keepa condition', keepaConditionDetail: 'Same condition as the alert (new, used, Warehouse…)', checkedCart: 'Cart verification', checkedCartDetail: 'One item per order',
     orderNotice: 'Each valid Keepa alert starts an ASIN check on the marketplace in its link. The order total cannot exceed the item price plus the maximum shipping set above; only an offer in the condition stated by the Keepa alert is chosen (new, Amazon, used and grade, Warehouse, refurbished).',
     connectionsEyebrow: '03 · CONNECTIONS', connectAccounts: 'Connect your accounts', initialAccess: 'Initial sign-in and verification',
@@ -264,7 +264,7 @@ function renderEvents(events) {
 
     card.append(head, meta);
     if (priceParts.length) card.append(prices);
-    if (event.note) card.append(element('div', 'event-note', event.note));
+    if (event.note) card.append(element('div', event.subscriptionActive ? 'event-note event-note-warn' : 'event-note', event.note));
     if (event.status === 'payment_declined') {
       card.append(element('div', 'event-note', it
         ? 'Ordine creato su Amazon. Il pagamento automatico è stato rifiutato: completalo a mano da Resi e ordini.'
@@ -444,6 +444,7 @@ function renderShipping(config) {
   $('#shippingSaving').value = String(config.shippingSavingPercent ?? 20).replace('.', ',');
   $('#shippingCap').value = String(config.shippingCapEur ?? 25).replace('.', ',');
   $('#priceTolerance').value = String(config.priceTolerancePercent ?? 2).replace('.', ',');
+  $('#subscribeSave').checked = config.subscribeSave !== false;
   shippingExample();
 }
 
@@ -609,7 +610,8 @@ $('#shippingForm').addEventListener('submit', async (event) => {
       euros: $('#shippingEuros').value,
       savingPercent: $('#shippingSaving').value,
       capEuros: $('#shippingCap').value,
-      tolerancePercent: $('#priceTolerance').value
+      tolerancePercent: $('#priceTolerance').value,
+      subscribeSave: $('#subscribeSave').checked
     }) });
     shippingDirty = false;
     showToast(currentLanguage === 'it' ? 'Spedizione massima salvata.' : 'Maximum shipping saved.');

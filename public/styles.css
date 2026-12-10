@@ -79,3 +79,6 @@ button:disabled{opacity:.56;cursor:wait;transform:none!important;box-shadow:none
 .shipping-inputs .button{height:32px}
 .shipping-example{font-size:9px;color:#8b979e;line-height:1.4}
 .shipping-inputs{flex-wrap:wrap}.shipping-inputs .input-suffix{max-width:140px}.shipping-cap-label{font-size:10px;color:#5e6d76}
+.sns-toggle{display:flex;gap:8px;align-items:flex-start;cursor:pointer;padding-bottom:8px;border-bottom:1px solid #eef1f2}
+.sns-toggle input{margin-top:2px}.sns-toggle span{display:grid;gap:3px}.sns-toggle small{font-size:9px;color:#8b979e;line-height:1.4}
+.event-note-warn{color:#8a6a12;background:#fbf3dc}
