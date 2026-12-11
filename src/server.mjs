@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { classifyAmazonOffer, offerMatchesCondition, describeCondition } from './offer-condition.mjs';
-import { settings, projectRoot, reloadSettings, amazonBaseUrl, amazonMarketplaceFromUrl, normalizeText, extractMarketplaceMinor, formatMarketplacePrice, validateTrigger, persistEnvValue, normalizeAmazonMarketplaceHost, EU_AMAZON_MARKETPLACES, AMAZON_MARKETPLACE_LABELS, readAmazonMarkets, recordAmazonMarket, forgetAmazonMarket } from './common.mjs';
+import { settings, projectRoot, reloadSettings, amazonBaseUrl, amazonMarketplaceFromUrl, normalizeText, extractMarketplaceMinor, formatMarketplacePrice, validateTrigger, persistEnvValue, normalizeAmazonMarketplaceHost, EU_AMAZON_MARKETPLACES, AMAZON_MARKETPLACE_LABELS, readAmazonMarkets, recordAmazonMarket, forgetAmazonMarket, affiliateTagFor } from './common.mjs';
 
 await mkdir(settings.profileDir, { recursive: true });
 await mkdir(settings.dataDir, { recursive: true });
@@ -509,7 +509,8 @@ async function runTrigger(trigger) {
 
 async function runTriggerOnPage(page, trigger) {
   const marketplaceUrl = amazonBaseUrl(trigger.marketplaceHost);
-  const offersUrl = `${marketplaceUrl}/dp/${trigger.asin}?aod=1&psc=1`;
+  const affiliateTag = affiliateTagFor(settings.affiliateTags, trigger.marketplaceHost);
+  const offersUrl = `${marketplaceUrl}/dp/${trigger.asin}?aod=1&psc=1${affiliateTag ? `&tag=${encodeURIComponent(affiliateTag)}` : ''}`;
   // Tempi di ogni fase, riportati nel registro per capire dove si perde tempo.
   const startedAt = Date.now();
   let lastMark = startedAt;
@@ -1082,6 +1083,7 @@ async function persistConfig(input) {
     `PRICE_TOLERANCE_PERCENT=${settings.priceTolerancePercent}`,
     `SUBSCRIBE_SAVE=${settings.subscribeSave}`,
     `SUBSCRIBE_CANCEL=${settings.subscribeCancel}`,
+    `AMAZON_AFFILIATE_TAGS=${Object.entries(settings.affiliateTags || {}).map(([host, tag]) => `${host}=${tag}`).join(',')}`,
     ''
   ];
   await writeFile(path.resolve(projectRoot, '.env'), envLines.join('\n'), 'utf8');
