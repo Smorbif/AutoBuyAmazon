@@ -3,7 +3,7 @@ import { TelegramClient, Api } from 'teleproto';
 import { StringSession } from 'teleproto/sessions';
 import { NewMessage } from 'teleproto/events';
 import { settings, persistEnvValue, marketplaceCurrency, formatMarketplacePrice } from './common.mjs';
-import { parseKeepaAlert } from './keepa-alert.mjs';
+import { parseKeepaAlert, keepaAlertKind } from './keepa-alert.mjs';
 import { parseKeepaCondition, describeCondition } from './offer-condition.mjs';
 import { findKeepaSenderInHistory } from './keepa-sender.mjs';
 import { pickAmazonProduct } from './amazon-link.mjs';
@@ -92,7 +92,7 @@ async function forwardAlert(message, { catchUp = false } = {}) {
   const senderId = String(message.senderId || '');
   if (parseKeepaAlert(text) === null) {
     if (settings.keepaSenderId && senderId === settings.keepaSenderId && text.trim()) {
-      console.warn(`Messaggio da Keepa non riconosciuto come avviso di prezzo, ignorato: "${text.replace(/\s+/g, ' ').slice(0, 90)}…"`);
+      console.warn(`Messaggio da Keepa non riconosciuto come avviso di prezzo, ignorato: "${text.replace(/\s+/g, ' ').slice(0, 400)}"`);
     }
     return;
   }
@@ -133,7 +133,8 @@ async function forwardAlert(message, { catchUp = false } = {}) {
     maxItemCents: priceCents,
     maxTotalCents: priceCents,
     marketplaceHost,
-    condition: parseKeepaCondition(text)
+    condition: parseKeepaCondition(text),
+    alertKind: keepaAlertKind(text)
   };
   const response = await fetch(`http://127.0.0.1:${settings.port}/trigger`, {
     method: 'POST',

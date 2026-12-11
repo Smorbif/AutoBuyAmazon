@@ -47,6 +47,12 @@ function classify(text) {
  */
 export function parseKeepaCondition(text) {
   // Formato Keepa Telegram: "il prodotto '<titolo>' <tipo di prezzo> su amazon.es ha raggiunto il prezzo che desideri".
+  // Formato "il prezzo <tipo> su amazon.it per '<titolo>' è cambiato".
+  const changed = String(text || '').match(/(?:prezzo|price|preis|prix|precio|prijs|pris|cena)\s+([^'’"”\n]{1,60}?)\s+(?:su|on|auf|sur|en|op|na|på)\s+(?:www\.)?amazon\.[a-z.]+\s+(?:per|for|für|pour|para|voor|för|dla)\s/i);
+  if (changed) {
+    const found = classify(changed[1]);
+    if (found) return { ...found, label: changed[1].trim() };
+  }
   const typed = [...String(text || '').matchAll(/['’"”]\s*([^'’"”\n]{1,60}?)\s+(?:su|on|auf|sur|en|op|na|på)\s+(?:www\.)?amazon\.[a-z.]+/gi)].pop();
   if (typed) {
     const found = classify(typed[1]);
