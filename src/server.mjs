@@ -466,6 +466,8 @@ async function runTrigger(trigger) {
   const page = await browserContext.newPage();
   try {
     const result = await runTriggerOnPage(page, trigger);
+    trigger.mark?.('conferma ordine');
+    trigger.reportTimings?.();
     if (trigger.usedSubscribe && ['ordered', 'payment_declined', 'order_unconfirmed'].includes(result.status)) {
       result.subscribeSave = true;
       if (settings.subscribeCancel) {
@@ -487,6 +489,8 @@ async function runTrigger(trigger) {
     }
     return result;
   } catch (error) {
+    trigger.mark?.('fino allo stop');
+    trigger.reportTimings?.();
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
     error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
     // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
@@ -506,7 +510,18 @@ async function runTrigger(trigger) {
 async function runTriggerOnPage(page, trigger) {
   const marketplaceUrl = amazonBaseUrl(trigger.marketplaceHost);
   const offersUrl = `${marketplaceUrl}/dp/${trigger.asin}?aod=1&psc=1`;
+  // Tempi di ogni fase, riportati nel registro per capire dove si perde tempo.
+  const startedAt = Date.now();
+  let lastMark = startedAt;
+  const phases = [];
+  trigger.mark = (label) => {
+    const now = Date.now();
+    phases.push(`${label} ${((now - lastMark) / 1000).toFixed(1)}s`);
+    lastMark = now;
+  };
+  trigger.reportTimings = () => logActivity('info', `Tempi per ${trigger.asin}: ${phases.join(' · ')} · totale ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
   await page.goto(offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  trigger.mark('apertura pagina');
 
   if (/\/ap\/signin|\/signin/i.test(page.url())) throw new Error('Sessione Amazon non autenticata; esegui npm run login.');
   if (amazonMarketplaceFromUrl(page.url()) !== trigger.marketplaceHost) throw new Error('Navigazione fuori dal marketplace indicato dall’avviso Keepa; nessun acquisto eseguito.');
@@ -527,8 +542,10 @@ async function runTriggerOnPage(page, trigger) {
   let productTitle = (await page.locator('#productTitle').first().innerText({ timeout: 10000 }).catch(() => '')).trim()
     || (await page.title().catch(() => '')).replace(/\s*[:|-]\s*Amazon\.[a-z.]+.*$/i, '').replace(/^Amazon\.[a-z.]+\s*[:|-]\s*/i, '').trim();
   trigger.productTitle = productTitle.slice(0, 200);
+  trigger.mark('account e titolo');
   const offer = await detectOffer(page, trigger);
   trigger.offerCents = offer.cents;
+  trigger.mark('lettura offerte');
   console.log(`[${trigger.notificationId}] Offerta su ${trigger.marketplaceHost}: ${formatMarketplacePrice(offer.cents, trigger.currency)} entro il prezzo dell’avviso Keepa (condizione ${describeCondition(trigger.condition)}).`);
 
   if (!settings.autoBuy) return { status: 'dry_run', offerCents: offer.cents };
@@ -540,6 +557,11 @@ async function runTriggerOnPage(page, trigger) {
     await applyCoupon(page, trigger);
   }
   let usedSubscribe = false;
+  trigger.mark?.('coupon');
+  if (settings.subscribeSave && !offer.featured) {
+    logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: non provato, l'offerta scelta non è quella in evidenza (Buy Box).`);
+  }
+  if (!settings.subscribeSave) logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: disattivato nel pannello.`);
   if (settings.subscribeSave && offer.featured) {
     const sns = await trySubscribeAndSave(page, trigger, offer);
     if (sns === 'used') {
@@ -552,6 +574,7 @@ async function runTriggerOnPage(page, trigger) {
     }
   }
 
+  trigger.mark('iscriviti e risparmia');
   // Tetto del totale: prezzo dell'offerta + spedizione accettata (mai meno del prezzo dell'avviso Keepa).
   const { shippingAllowance, allowanceRule } = computeShippingAllowance(offer, trigger.currency);
   // Con il coupon il tetto usa il prezzo scontato: se il coupon non viene applicato, il totale lo supera e ci si ferma.
@@ -624,6 +647,7 @@ async function runTriggerOnPage(page, trigger) {
   }
   await page.waitForTimeout(500);
 
+  trigger.mark(usedBuyNow ? 'compra ora → checkout' : usedSubscribe ? 'iscriviti → checkout' : 'carrello → checkout');
   if (/\/ap\/signin|\/signin|\/ap\/mfa|\/ap\/cvf/i.test(page.url())) {
     throw new Error(`Al checkout Amazon chiede di confermare la password; nessun ordine inviato. Premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e conferma la password (spunta "Resta connesso").`);
   }
@@ -752,6 +776,19 @@ async function applyCoupon(page, trigger) {
   return applied;
 }
 
+// Salva l'HTML della pagina prodotto in data/debug (per analizzare elementi non riconosciuti).
+async function saveProductHtml(page, trigger, tag) {
+  try {
+    const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
+    await mkdir(dir, { recursive: true });
+    const name = `${tag}-${trigger.asin}-${Date.now()}.html`;
+    await writeFile(path.join(dir, name), await page.content(), 'utf8');
+    return name;
+  } catch {
+    return null;
+  }
+}
+
 const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
 const SNS_SUBMIT = /iscriviti ora|subscribe now|set up now|configura ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu/i;
 const SIX_MONTHS = /^\s*(?:ogni\s*)?6\s*mesi|^\s*(?:every\s*)?6\s*months|^\s*(?:alle\s*)?6\s*monate|^\s*(?:tous les\s*)?6\s*mois|^\s*(?:cada\s*)?6\s*meses|6\s*maanden|6\s*miesi|6\s*månader/i;
@@ -759,9 +796,26 @@ const SIX_MONTHS = /^\s*(?:ogni\s*)?6\s*mesi|^\s*(?:every\s*)?6\s*months|^\s*(?:
 // Prova "Iscriviti e risparmia" sulla pagina prodotto. Esito: 'used' (al checkout con l'abbonamento),
 // 'skipped' (non disponibile o non conveniente, pagina intatta), 'fallback' (interazione iniziata ma non riuscita).
 async function trySubscribeAndSave(page, trigger, offer) {
-  const priceNode = page.locator('#sns-base-price .a-offscreen, #snsAccordionRowMiddle .a-price:not(.a-text-price) .a-offscreen, [id*="snsAccordionRow"] .a-price:not(.a-text-price) .a-offscreen, #sns-base-price').first();
-  if (!(await priceNode.count().catch(() => 0))) return 'skipped';
+  const priceNode = page.locator([
+    '#sns-base-price .a-offscreen', '#snsAccordionRowMiddle .a-price:not(.a-text-price) .a-offscreen',
+    '[id*="snsAccordionRow"] .a-price:not(.a-text-price) .a-offscreen', '[id*="sns" i][id*="price" i] .a-offscreen',
+    '[id*="subscri" i] .a-price:not(.a-text-price) .a-offscreen', '#sns-base-price', '#subscriptionPrice'
+  ].join(', ')).first();
+  const pageText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
+  const mentionsSns = SNS_LABEL.test(pageText);
+  if (!(await priceNode.count().catch(() => 0))) {
+    if (mentionsSns) {
+      // La pagina parla di "Iscriviti e risparmia" ma il prezzo non è stato trovato: si salva l'HTML per analizzarla.
+      const file = await saveProductHtml(page, trigger, 'sns');
+      logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: opzione presente nella pagina ma prezzo non riconosciuto${file ? ` (pagina salvata in data/debug/${file})` : ''}; acquisto singolo.`);
+    } else {
+      logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: opzione non presente nella pagina.`);
+    }
+    return 'skipped';
+  }
   const snsCents = extractMarketplaceMinor(await priceNode.textContent().catch(() => ''), trigger.currency);
+  logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: prezzo ${snsCents === null ? 'non leggibile' : formatMarketplacePrice(snsCents, trigger.currency)} contro acquisto singolo ${formatMarketplacePrice(offer.effectiveCents ?? offer.cents, trigger.currency)}.`);
+  if (snsCents === null) await saveProductHtml(page, trigger, 'sns');
   // Confronto con l'acquisto singolo al netto del coupon: se il coupon lo rende più conveniente, niente abbonamento.
   const oneTimeCents = offer.effectiveCents ?? offer.cents;
   if (snsCents === null || snsCents >= oneTimeCents) {
