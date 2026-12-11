@@ -104,6 +104,9 @@ export function reloadSettings() {
     // Coupon della pagina prodotto: attivati e considerati nel confronto con il prezzo dell'avviso.
     applyCoupons: !/^false$/i.test(process.env.APPLY_COUPONS || 'true'),
     subscribeCancel: /^true$/i.test(process.env.SUBSCRIBE_CANCEL || 'false'),
+    // Tag affiliato Amazon (programma Associates), vuoto = disattivato. Formato:
+    // AMAZON_AFFILIATE_TAGS="amazon.it=mio-21,amazon.de=mio0b-21" oppure "*=mio-21" per tutti i marketplace.
+    affiliateTags: parseAffiliateTags(process.env.AMAZON_AFFILIATE_TAGS || ''),
     priceTolerancePercent: Math.min(20, Math.max(0, Number.parseFloat(process.env.PRICE_TOLERANCE_PERCENT ?? '2') || 0)),
     shippingMaxFixedCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_EUR ?? '0') || 0)) * 100),
     telegramApiId: Number(process.env.TELEGRAM_API_ID || 0),
@@ -202,4 +205,18 @@ export function validateTrigger(input) {
   if (!marketplaceHost) throw new Error('Marketplace Amazon europeo non valido o non supportato.');
   const condition = normalizeCondition(input.condition);
   return { notificationId, asin, maxItemCents, maxTotalCents, marketplaceHost, condition, currency: marketplaceCurrency(marketplaceHost) };
+}
+
+export function parseAffiliateTags(value) {
+  const tags = {};
+  for (const part of String(value).split(/[,;\s]+/)) {
+    const match = part.match(/^([*a-z0-9.-]+)=([A-Za-z0-9_-]{3,40})$/i);
+    if (match) tags[match[1].toLowerCase().replace(/^www\./, '')] = match[2];
+  }
+  return tags;
+}
+
+export function affiliateTagFor(tags, host) {
+  const clean = String(host || '').toLowerCase().replace(/^www\./, '');
+  return tags?.[clean] || tags?.['*'] || '';
 }
