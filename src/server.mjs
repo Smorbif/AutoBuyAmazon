@@ -507,6 +507,8 @@ async function runTrigger(trigger) {
   }
 }
 
+const REORDER_GUARD_DAYS = 14;
+
 async function runTriggerOnPage(page, trigger) {
   const marketplaceUrl = amazonBaseUrl(trigger.marketplaceHost);
   const affiliateTag = affiliateTagFor(settings.affiliateTags, trigger.marketplaceHost);
@@ -1365,6 +1367,18 @@ const server = http.createServer(async (request, response) => {
   }
 
   if (journal[trigger.notificationId]) return sendJson(response, 200, { status: 'duplicate_ignored' });
+  // "Prezzo cambiato": se lo stesso articolo è già stato ordinato di recente non lo ricompra.
+  if (trigger.alertKind === 'changed') {
+    const since = Date.now() - REORDER_GUARD_DAYS * 86400000;
+    const previous = Object.values(journal).find((event) => event.asin === trigger.asin
+      && event.marketplaceHost === trigger.marketplaceHost
+      && ['ordered', 'payment_declined', 'order_unconfirmed', 'queued', 'processing'].includes(event.status)
+      && Date.parse(event.finishedAt || event.createdAt || 0) >= since);
+    if (previous) {
+      logActivity('info', `Avviso "prezzo cambiato" per ${trigger.asin} ignorato: articolo già ordinato negli ultimi ${REORDER_GUARD_DAYS} giorni.`);
+      return sendJson(response, 200, { status: 'duplicate_ignored' });
+    }
+  }
   journal[trigger.notificationId] = {
     status: 'queued',
     createdAt: new Date().toISOString(),

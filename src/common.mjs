@@ -204,7 +204,8 @@ export function validateTrigger(input) {
   if (!Number.isInteger(maxTotalCents) || maxTotalCents < maxItemCents) throw new Error('maxTotalCents deve essere almeno pari a maxItemCents nella valuta del marketplace.');
   if (!marketplaceHost) throw new Error('Marketplace Amazon europeo non valido o non supportato.');
   const condition = normalizeCondition(input.condition);
-  return { notificationId, asin, maxItemCents, maxTotalCents, marketplaceHost, condition, currency: marketplaceCurrency(marketplaceHost) };
+  const alertKind = input.alertKind === 'changed' ? 'changed' : 'reached';
+  return { notificationId, asin, maxItemCents, maxTotalCents, marketplaceHost, condition, alertKind, currency: marketplaceCurrency(marketplaceHost) };
 }
 
 export function parseAffiliateTags(value) {
