@@ -12,13 +12,15 @@
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">K</div>
+        <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34d399"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient></defs><rect width="48" height="48" rx="14" fill="url(#lg)"/><path d="M11 14h4l4 15h14l3-10H17" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="21" cy="35" r="2.4" fill="#fff"/><circle cx="31" cy="35" r="2.4" fill="#fff"/><path d="M28 9l-4 7h5l-3 6" fill="none" stroke="#fde68a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <div><strong>Keepa Buyer</strong><span data-i18n="brandSubtitle">Amazon Europa · Resale</span></div>
       </div>
       <nav aria-label="Navigazione principale" data-i18n-aria="mainNavigation">
-        <a class="nav-item active" href="#overview"><span class="nav-icon">◫</span><span data-i18n="navOverview">Panoramica</span></a>
-        <a class="nav-item" href="#setup"><span class="nav-icon">⚙</span><span data-i18n="navSetup">Configurazione</span></a>
-        <a class="nav-item" href="#activity"><span class="nav-icon">≋</span><span data-i18n="navActivity">Attività</span></a>
+        <a class="nav-item active" href="#overview"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg></span><span data-i18n="navOverview">Panoramica</span></a>
+        <a class="nav-item" href="#setup"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span><span data-i18n="navSetup">Configurazione</span></a>
+        <a class="nav-item" href="#accounts"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><span data-i18n="navAccounts">Account</span></a>
+        <a class="nav-item" href="#control"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg></span><span data-i18n="navControl">Controllo</span></a>
+        <a class="nav-item" href="#activity"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span><span data-i18n="navActivity">Attività</span></a>
       </nav>
       <div class="sidebar-bottom">
         <div class="side-note"><span class="tiny-dot"></span><span data-i18n="localProcessing">Elaborazione locale</span></div>
@@ -44,9 +46,16 @@
             <p data-i18n="heroDescription">Scegli Telegram oppure il sito Keepa come fonte degli avvisi e collega il tuo account Amazon. Il programma controlla l’offerta e applica i limiti che hai impostato.</p>
           </div>
           <div class="hero-illustration" aria-hidden="true">
-            <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
-            <div class="package"><div class="package-line"></div><div class="package-tape"></div></div>
-            <div class="spark spark-a">✦</div><div class="spark spark-b">✦</div>
+            <svg viewBox="0 0 260 190">
+              <defs><linearGradient id="hg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34d399" stop-opacity=".45"/><stop offset="1" stop-color="#34d399" stop-opacity="0"/></linearGradient></defs>
+              <rect x="18" y="20" width="200" height="132" rx="16" fill="#ffffff" fill-opacity=".08" stroke="#ffffff" stroke-opacity=".18"/>
+              <circle cx="36" cy="36" r="4" fill="#f87171"/><circle cx="50" cy="36" r="4" fill="#fbbf24"/><circle cx="64" cy="36" r="4" fill="#34d399"/>
+              <path d="M34 70 L70 78 L100 74 L130 98 L160 92 L196 128 L196 140 L34 140Z" fill="url(#hg)"/>
+              <path d="M34 70 L70 78 L100 74 L130 98 L160 92 L196 128" fill="none" stroke="#34d399" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="196" cy="128" r="7" fill="#34d399"/><circle cx="196" cy="128" r="14" fill="none" stroke="#34d399" stroke-opacity=".5" stroke-width="2"><animate attributeName="r" values="8;20;8" dur="2.4s" repeatCount="indefinite"/><animate attributeName="stroke-opacity" values=".7;0;.7" dur="2.4s" repeatCount="indefinite"/></circle>
+              <g transform="translate(150 18) rotate(12)"><path d="M0 10 L10 0 H58 a6 6 0 0 1 6 6 V30 a6 6 0 0 1-6 6 H10 L0 26Z" fill="#fbbf24"/><circle cx="11" cy="18" r="3.5" fill="#0b1220"/><text x="40" y="24" text-anchor="middle" font-family="Manrope,sans-serif" font-weight="800" font-size="14" fill="#0b1220">-35%</text></g>
+              <g transform="translate(176 118)"><rect width="64" height="52" rx="8" fill="#e8b779"/><rect x="0" y="0" width="64" height="14" rx="6" fill="#d39a58"/><rect x="27" y="0" width="10" height="52" fill="#f7e2bf"/><path d="M44 34 l5 5 9-11" fill="none" stroke="#0b1220" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>
+            </svg>
           </div>
         </section>
 
@@ -68,10 +77,11 @@
           </article>
         </section>
 
+        <div class="section-head"><span class="section-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span><div><div class="section-kicker">01</div><h2 data-i18n="sectionSetup">Configurazione</h2><p data-i18n="sectionSetupDesc">Fonte degli avvisi Keepa, prezzi, spedizione e protezioni applicate a ogni ordine.</p></div></div>
         <section class="content-grid" id="setup">
           <article class="panel config-panel">
             <div class="panel-header">
-              <div><div class="eyebrow" data-i18n="preferencesEyebrow">01 · PREFERENZE</div><h2 data-i18n="purchaseRules">Regole d’acquisto</h2></div>
+              <div><div class="eyebrow" data-i18n="preferencesEyebrow">PREFERENZE</div><h2 data-i18n="purchaseRules">Regole d’acquisto</h2></div>
               <span class="step-badge" data-i18n="savedOnDevice">Salvate sul dispositivo</span>
             </div>
             <p class="panel-intro" data-i18n="configIntro">Keepa decide quando avvisarti in base al prezzo e alla tipologia che hai tracciato. Qui imposti la sorgente e i collegamenti necessari.</p>
@@ -96,14 +106,14 @@
                 </div>
               </div>
               <div class="form-footer">
-                <div class="privacy-note"><span>▣</span><span data-i18n="privacyNote">Sessioni e configurazione restano sul PC o server che ospita il programma.</span></div>
+                <div class="privacy-note"><span>🔒</span><span data-i18n="privacyNote">Sessioni e configurazione restano sul PC o server che ospita il programma.</span></div>
                 <button class="button button-primary" type="submit"><span data-i18n="saveConfiguration">Salva configurazione</span><span aria-hidden="true">→</span></button>
               </div>
             </form>
           </article>
 
           <aside class="panel limits-panel">
-            <div class="eyebrow" data-i18n="protectionEyebrow">02 · PROTEZIONI</div><h2 data-i18n="activeLimits">Limiti attivi</h2>
+            <div class="eyebrow" data-i18n="protectionEyebrow">PROTEZIONI</div><h2 data-i18n="activeLimits">Limiti attivi</h2>
             <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="marketplaceLimit">Marketplace europeo</strong><span data-i18n="marketplaceLimitDetail">Segue il link Keepa; Regno Unito escluso</span></div></div>
             <div class="limit-line"><div class="limit-check">✓</div><div><strong data-i18n="maxPrice">Prezzo massimo</strong><span data-i18n="maxPriceDetail">L’articolo non supera il prezzo nell’avviso Keepa</span></div></div>
             <form id="shippingForm" class="shipping-box">
@@ -137,9 +147,10 @@
           </aside>
         </section>
 
-        <section class="panel connection-panel">
+        <div class="section-head"><span class="section-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span><div><div class="section-kicker">02</div><h2 data-i18n="sectionAccounts">Account collegati</h2><p data-i18n="sectionAccountsDesc">Telegram o sito Keepa per ricevere gli avvisi, Amazon per acquistare.</p></div></div>
+        <section class="panel connection-panel" id="accounts">
           <div class="panel-header">
-            <div><div class="eyebrow" data-i18n="connectionsEyebrow">03 · COLLEGAMENTI</div><h2 data-i18n="connectAccounts">Accedi ai tuoi account</h2></div>
+            <div><div class="eyebrow" data-i18n="connectionsEyebrow">COLLEGAMENTI</div><h2 data-i18n="connectAccounts">Accedi ai tuoi account</h2></div>
             <span class="step-badge" data-i18n="initialAccess">Accesso iniziale e verifica</span>
           </div>
           <div class="connection-cards">
@@ -166,12 +177,14 @@
           </div>
         </section>
 
-        <section class="monitor-panel" id="activity">
-          <div class="monitor-copy"><div class="eyebrow" data-i18n="controlEyebrow">04 · CONTROLLO</div><h2 data-i18n="startMonitoring">Avvia il monitoraggio</h2><p id="monitorDescription">La configurazione salvata verifica le offerte senza inviare ordini. Dopo la prima prova puoi controllare i risultati qui.</p></div>
+        <div class="section-head"><span class="section-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l6-3.5z"/></svg></span><div><div class="section-kicker">03</div><h2 data-i18n="sectionControl">Controllo</h2><p data-i18n="sectionControlDesc">Avvia o ferma il monitoraggio e abilita gli acquisti automatici.</p></div></div>
+        <section class="monitor-panel" id="control">
+          <div class="monitor-copy"><div class="eyebrow" data-i18n="controlEyebrow">CONTROLLO</div><h2 data-i18n="startMonitoring">Avvia il monitoraggio</h2><p id="monitorDescription">La configurazione salvata verifica le offerte senza inviare ordini. Dopo la prima prova puoi controllare i risultati qui.</p></div>
           <div class="monitor-actions"><span id="monitorBadge" class="monitor-badge"><span class="tiny-dot"></span>FERMO</span><button id="monitorStartButton" class="button button-primary"><span data-i18n="startMonitoringButton">Avvia monitoraggio</span><span>→</span></button><button id="monitorStopButton" class="button button-danger hidden" data-i18n="stopMonitoring">Ferma</button><button id="autoBuyEnableButton" class="button button-warning" data-i18n="enableAutoBuy">Abilita acquisto automatico</button><button id="autoBuyDisableButton" class="button button-danger hidden" data-i18n="disableAutoBuy">Disattiva acquisto</button></div>
         </section>
 
-        <section class="activity-grid">
+        <div class="section-head"><span class="section-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span><div><div class="section-kicker">04</div><h2 data-i18n="sectionActivity">Attività</h2><p data-i18n="sectionActivityDesc">Gli avvisi ricevuti, l’esito di ogni ordine e il registro del sistema.</p></div></div>
+        <section class="activity-grid" id="activity">
           <article class="panel activity-panel">
             <div class="panel-header"><div><div class="eyebrow" data-i18n="latestEvents">ULTIMI EVENTI</div><h2 data-i18n="processedAlerts">Avvisi elaborati</h2></div><span id="eventCount" class="count-badge">0</span></div>
             <div id="eventsList" class="events-list"><div class="empty-state"><span>◷</span><strong data-i18n="noAlerts">Nessun avviso elaborato</strong><small data-i18n="alertsWillAppear">Gli eventi appariranno qui quando arriva una notifica Keepa.</small></div></div>
