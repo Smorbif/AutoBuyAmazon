@@ -2,12 +2,12 @@ const $ = (selector) => document.querySelector(selector);
 const translations = {
   it: {
     documentTitle: 'Keepa Buyer — Pannello', brandSubtitle: 'Amazon Europa · Resale', mainNavigation: 'Navigazione principale',
-    navOverview: 'Panoramica', navSetup: 'Configurazione', navActivity: 'Attività', localProcessing: 'Elaborazione locale',
+    navOverview: 'Panoramica', navSetup: 'Configurazione', navActivity: 'Attività', navAccounts: 'Account', navControl: 'Controllo', sectionSetup: 'Configurazione', sectionSetupDesc: 'Fonte degli avvisi Keepa, prezzi, spedizione e protezioni applicate a ogni ordine.', sectionAccounts: 'Account collegati', sectionAccountsDesc: 'Telegram o sito Keepa per ricevere gli avvisi, Amazon per acquistare.', sectionControl: 'Controllo', sectionControlDesc: 'Avvia o ferma il monitoraggio e abilita gli acquisti automatici.', sectionActivity: 'Attività', sectionActivityDesc: 'Gli avvisi ricevuti, l’esito di ogni ordine e il registro del sistema.', localProcessing: 'Elaborazione locale',
     breadcrumbAutomation: 'Automazioni', breadcrumbKeepa: 'Acquisto Keepa', refreshStatus: 'Aggiorna stato',
     heroEyebrow: 'MONITORAGGIO PREZZI', heroTitle: 'Pronto a cogliere<br>un’offerta <em>Resale</em>.',
     heroDescription: 'Scegli Telegram oppure il sito Keepa come fonte degli avvisi e collega il tuo account Amazon. Il programma segue il marketplace indicato dal link dell’avviso e applica i limiti impostati.',
     serviceStatus: 'Stato servizi', amazonEuropeLabel: 'AMAZON EUROPA', monitorStatusHint: 'Attiva gli acquisti automatici con il pulsante qui sotto',
-    preferencesEyebrow: '01 · PREFERENZE', purchaseRules: 'Regole d’acquisto', savedOnDevice: 'Salvate sul dispositivo',
+    preferencesEyebrow: 'PREFERENZE', purchaseRules: 'Regole d’acquisto', savedOnDevice: 'Salvate sul dispositivo',
     configIntro: 'Keepa decide quando avvisarti in base al prezzo e alla tipologia che hai tracciato. Qui imposti la sorgente e i collegamenti necessari.',
     notificationSource: 'Fonte degli avvisi Keepa', telegramSource: 'Telegram · messaggi Keepa', keepaWebSource: 'Sito Keepa · Notifiche recenti',
     keepaSourceHelp: 'Usa il tuo accesso al sito Keepa nel browser. Non serve l’API Keepa; la sessione viene salvata in locale.',
@@ -15,17 +15,17 @@ const translations = {
     senderIdLabel: 'ID mittente Keepa su Telegram', autoDetected: 'rilevato automaticamente', senderPlaceholder: 'Verrà rilevato dalla cronologia o dal prossimo avviso',
     senderAutoHelp: 'Legge fino a 50 messaggi nelle chat Keepa e usa la ricerca Telegram come ripiego. Se trova più mittenti non ne sceglie uno; senza corrispondenze apprende il primo avviso valido in modalità prova.',
     privacyNote: 'Sessioni e configurazione restano sul PC o server che ospita il programma.', saveConfiguration: 'Salva configurazione',
-    protectionEyebrow: '02 · PROTEZIONI', activeLimits: 'Limiti attivi', marketplaceLimit: 'Marketplace europeo',
+    protectionEyebrow: 'PROTEZIONI', activeLimits: 'Limiti attivi', marketplaceLimit: 'Marketplace europeo',
     marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', toleranceTitle: 'Tolleranza sul prezzo dell’articolo', snsTitle: 'Iscriviti e risparmia se costa meno', snsDetail: 'Solo per l’offerta in evidenza; frequenza 6 mesi. L’abbonamento resta attivo: annullalo tu da Account › Iscriviti e risparmia. I coupon della pagina vengono sempre attivati e confrontati.', shippingTitle: 'Spedizione massima accettata', shippingSaving: '% del risparmio (sconto)', ofSaving: '% risparmio', ofItem: '% articolo', shippingCap: 'Mai oltre', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
     keepaCondition: 'Tipologia Keepa', keepaConditionDetail: 'Stessa condizione dell’avviso (nuovo, usato, Warehouse…)', checkedCart: 'Carrello controllato',
     checkedCartDetail: 'Un solo articolo per ordine',
     orderNotice: 'Ogni avviso Keepa valido avvia il controllo dell’ASIN sul marketplace indicato dal link. Il totale non può superare il prezzo dell’articolo più la spedizione massima impostata; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).',
-    connectionsEyebrow: '03 · COLLEGAMENTI', connectAccounts: 'Accedi ai tuoi account', initialAccess: 'Accesso iniziale e verifica',
+    connectionsEyebrow: 'COLLEGAMENTI', connectAccounts: 'Accedi ai tuoi account', initialAccess: 'Accesso iniziale e verifica',
     telegramCardTitle: 'Collega Telegram', telegramConnectedTitle: 'Account Telegram', telegramCardDescription: 'Accedi una volta per permettere al programma di leggere gli avvisi Keepa.',
     keepaCardTitle: 'Collega il sito Keepa', keepaConnectedTitle: 'Account Keepa', keepaCardDescription: 'Accedi nel browser che si apre, poi conferma nel pannello. Il programma controlla “Notifiche recenti”.',
     amazonCardTitle: 'Accedi ad Amazon Europa', amazonConnectedTitle: 'Account Amazon', amazonCardDescription: 'La sessione Amazon viene rilevata automaticamente; accedi solo se richiesto. Ogni ordine segue il marketplace del link Keepa.',
     interactiveValuePlaceholder: 'Inserisci il valore richiesto', send: 'Invia', enter: 'Invio', cancel: 'Annulla',
-    controlEyebrow: '04 · CONTROLLO', startMonitoring: 'Avvia il monitoraggio', startMonitoringButton: 'Avvia monitoraggio', stopMonitoring: 'Ferma',
+    controlEyebrow: 'CONTROLLO', startMonitoring: 'Avvia il monitoraggio', startMonitoringButton: 'Avvia monitoraggio', stopMonitoring: 'Ferma',
     enableAutoBuy: 'Abilita acquisto automatico', disableAutoBuy: 'Disattiva acquisto', latestEvents: 'ULTIMI EVENTI',
     processedAlerts: 'Avvisi elaborati', noAlerts: 'Nessun avviso elaborato', alertsWillAppear: 'Gli eventi appariranno qui quando arriva una notifica Keepa.',
     systemStatus: 'STATO DEL SISTEMA', activityLog: 'Registro attività', clear: 'Pulisci', waitingActivity: 'In attesa di attività…',
@@ -61,12 +61,12 @@ const translations = {
   },
   en: {
     documentTitle: 'Keepa Buyer — Dashboard', brandSubtitle: 'Amazon Europe · Resale', mainNavigation: 'Main navigation',
-    navOverview: 'Overview', navSetup: 'Setup', navActivity: 'Activity', localProcessing: 'Local processing',
+    navOverview: 'Overview', navSetup: 'Setup', navActivity: 'Activity', navAccounts: 'Accounts', navControl: 'Control', sectionSetup: 'Setup', sectionSetupDesc: 'Keepa alert source, prices, shipping and the safeguards applied to every order.', sectionAccounts: 'Connected accounts', sectionAccountsDesc: 'Telegram or the Keepa website to receive alerts, Amazon to buy.', sectionControl: 'Control', sectionControlDesc: 'Start or stop monitoring and enable automatic purchases.', sectionActivity: 'Activity', sectionActivityDesc: 'Received alerts, the outcome of each order and the system log.', localProcessing: 'Local processing',
     breadcrumbAutomation: 'Automations', breadcrumbKeepa: 'Keepa purchasing', refreshStatus: 'Refresh status',
     heroEyebrow: 'PRICE MONITORING', heroTitle: 'Ready to catch<br>a <em>Resale</em> deal.',
     heroDescription: 'Choose Telegram or the Keepa website for alerts and connect your Amazon account. The program follows the marketplace in the alert link and applies your limits.',
     serviceStatus: 'Service status', amazonEuropeLabel: 'AMAZON EUROPE', monitorStatusHint: 'Enable automatic purchases with the button below',
-    preferencesEyebrow: '01 · PREFERENCES', purchaseRules: 'Purchase rules', savedOnDevice: 'Saved on this device',
+    preferencesEyebrow: 'PREFERENCES', purchaseRules: 'Purchase rules', savedOnDevice: 'Saved on this device',
     configIntro: 'Keepa decides when to alert you based on the price and condition you track. Choose the alert source and configure the required connections here.',
     notificationSource: 'Keepa alert source', telegramSource: 'Telegram · Keepa messages', keepaWebSource: 'Keepa website · Recent notifications',
     keepaSourceHelp: 'Use your Keepa website login in the browser. No Keepa API is needed; the session is stored locally.',
@@ -74,16 +74,16 @@ const translations = {
     senderIdLabel: 'Keepa sender ID on Telegram', autoDetected: 'detected automatically', senderPlaceholder: 'Detected from message history or the next alert',
     senderAutoHelp: 'Checks up to 50 messages in Keepa chats, then falls back to Telegram search. It will not choose if multiple senders match; otherwise it learns from the first valid alert in test mode.',
     privacyNote: 'Sessions and settings stay on the PC or server running the program.', saveConfiguration: 'Save settings',
-    protectionEyebrow: '02 · SAFEGUARDS', activeLimits: 'Active limits', marketplaceLimit: 'European marketplace',
+    protectionEyebrow: 'SAFEGUARDS', activeLimits: 'Active limits', marketplaceLimit: 'European marketplace',
     marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', toleranceTitle: 'Tolerance on the item price', snsTitle: 'Subscribe & Save when cheaper', snsDetail: 'Featured offer only; every 6 months. The subscription stays active: cancel it yourself from Account › Subscribe & Save.', shippingTitle: 'Maximum shipping accepted', shippingSaving: '% of the saving (discount)', ofSaving: '% saving', ofItem: '% item', shippingCap: 'Never above', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
     keepaCondition: 'Keepa condition', keepaConditionDetail: 'Same condition as the alert (new, used, Warehouse…)', checkedCart: 'Cart verification', checkedCartDetail: 'One item per order',
     orderNotice: 'Each valid Keepa alert starts an ASIN check on the marketplace in its link. The order total cannot exceed the item price plus the maximum shipping set above; only an offer in the condition stated by the Keepa alert is chosen (new, Amazon, used and grade, Warehouse, refurbished).',
-    connectionsEyebrow: '03 · CONNECTIONS', connectAccounts: 'Connect your accounts', initialAccess: 'Initial sign-in and verification',
+    connectionsEyebrow: 'CONNECTIONS', connectAccounts: 'Connect your accounts', initialAccess: 'Initial sign-in and verification',
     telegramCardTitle: 'Connect Telegram', telegramConnectedTitle: 'Telegram account', telegramCardDescription: 'Sign in once to let the program read Keepa alerts.',
     keepaCardTitle: 'Connect the Keepa website', keepaConnectedTitle: 'Keepa account', keepaCardDescription: 'Sign in in the browser that opens, then confirm in the dashboard. The program checks “Recent notifications”.',
     amazonCardTitle: 'Sign in to Amazon Europe', amazonConnectedTitle: 'Amazon account', amazonCardDescription: 'Amazon sessions are detected automatically; sign in only if asked. Each order follows the marketplace in its Keepa link.',
     interactiveValuePlaceholder: 'Enter the requested value', send: 'Send', enter: 'Enter', cancel: 'Cancel',
-    controlEyebrow: '04 · CONTROL', startMonitoring: 'Start monitoring', startMonitoringButton: 'Start monitoring', stopMonitoring: 'Stop',
+    controlEyebrow: 'CONTROL', startMonitoring: 'Start monitoring', startMonitoringButton: 'Start monitoring', stopMonitoring: 'Stop',
     enableAutoBuy: 'Enable automatic purchasing', disableAutoBuy: 'Disable purchasing', latestEvents: 'LATEST EVENTS',
     processedAlerts: 'Processed alerts', noAlerts: 'No alerts processed', alertsWillAppear: 'Events will appear here when a Keepa notification arrives.',
     systemStatus: 'SYSTEM STATUS', activityLog: 'Activity log', clear: 'Clear', waitingActivity: 'Waiting for activity…',
@@ -699,3 +699,17 @@ applyLanguage(currentLanguage);
 updateSourceChoice();
 refresh();
 setInterval(refresh, 2500);
+
+// Evidenzia nella barra laterale la sezione visibile
+(() => {
+  const links = [...document.querySelectorAll('.sidebar .nav-item')];
+  const targets = links.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+  if (!('IntersectionObserver' in window) || !targets.length) return;
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      for (const link of links) link.classList.toggle('active', link.getAttribute('href') === `#${entry.target.id}`);
+    }
+  }, { rootMargin: '-35% 0px -55% 0px' });
+  targets.forEach((target) => observer.observe(target));
+})();
