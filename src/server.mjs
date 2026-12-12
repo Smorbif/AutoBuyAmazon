@@ -496,7 +496,7 @@ async function runTrigger(trigger) {
     // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
     if (trigger.addedToCart && !page.isClosed()) {
       try {
-        await page.goto(`${amazonBaseUrl(trigger.marketplaceHost)}/cart`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await gotoAmazon(page, `${amazonBaseUrl(trigger.marketplaceHost)}/cart`, { waitUntil: 'domcontentloaded', timeout: 30000 });
         const cleaned = await saveCartItemsForLater(page, (line) => lineHasAsin(line, trigger.asin));
         if (cleaned) error.message += ' Articolo spostato in "Salva per dopo".';
       } catch {}
@@ -505,6 +505,38 @@ async function runTrigger(trigger) {
   } finally {
     await page.close().catch(() => {});
   }
+}
+
+// Pagina intermedia di Amazon "Fai clic sul pulsante qui sotto per continuare a fare acquisti"
+// (controllo anti-bot senza CAPTCHA): si preme il pulsante e si riapre la pagina richiesta.
+const CONTINUE_SHOPPING = /continua con gli acquisti|continue shopping|weiter einkaufen|weiter shoppen|continuer (?:les|vos) achats|seguir comprando|continuar comprando|doorgaan met winkelen|verder winkelen|fortsätt handla|kontynuuj zakupy/i;
+
+async function passAmazonInterstitial(page, url, options) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const captchaForm = page.locator('form[action*="validateCaptcha"]').first();
+    const hasForm = await captchaForm.count().catch(() => 0);
+    const bodyText = hasForm ? '' : await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
+    if (!hasForm && !(bodyText.length < 600 && CONTINUE_SHOPPING.test(bodyText))) return;
+    if (await page.locator('#captchacharacters, input[name="field-keywords"][id="captchacharacters"]').count().catch(() => 0)) {
+      throw new Error('Amazon chiede di risolvere un CAPTCHA: aprilo da noVNC e risolvilo, poi gli avvisi successivi ripartono.');
+    }
+    logActivity('info', 'Amazon ha mostrato la pagina "Continua con gli acquisti": pulsante premuto automaticamente.');
+    const button = page.locator('form[action*="validateCaptcha"] button, form[action*="validateCaptcha"] input[type="submit"], button, input[type="submit"], a.a-button-text')
+      .filter({ hasText: CONTINUE_SHOPPING }).first();
+    const target = (await button.count().catch(() => 0)) ? button : page.locator('form[action*="validateCaptcha"] [type="submit"]').first();
+    await Promise.all([
+      page.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {}),
+      target.click({ timeout: 5000 })
+    ]).catch(() => {});
+    await page.waitForTimeout(800);
+    await page.goto(url, options);
+  }
+}
+
+async function gotoAmazon(page, url, options) {
+  const response = await page.goto(url, options);
+  await passAmazonInterstitial(page, url, options);
+  return response;
 }
 
 async function runTriggerOnPage(page, trigger) {
@@ -521,7 +553,7 @@ async function runTriggerOnPage(page, trigger) {
     lastMark = now;
   };
   trigger.reportTimings = () => logActivity('info', `Tempi per ${trigger.asin}: ${phases.join(' · ')} · totale ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
-  await page.goto(offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+  await gotoAmazon(page, offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
   trigger.mark('apertura pagina');
 
   if (/\/ap\/signin|\/signin/i.test(page.url())) throw new Error('Sessione Amazon non autenticata; esegui npm run login.');
@@ -569,7 +601,7 @@ async function runTriggerOnPage(page, trigger) {
       usedSubscribe = true;
       trigger.usedSubscribe = true;
     } else if (sns === 'fallback') {
-      await page.goto(offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await gotoAmazon(page, offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
       const again = await detectOffer(page, trigger);
       Object.assign(offer, { card: again.card, cents: again.cents, effectiveCents: again.effectiveCents, couponCents: again.couponCents });
     }
@@ -589,7 +621,7 @@ async function runTriggerOnPage(page, trigger) {
   const usedBuyNow = buyNowResult === 'used';
   if (!usedBuyNow && buyNowResult === 'fallback') {
     // "Compra ora" premuto ma non utilizzabile: si ricarica la pagina offerte e si rilegge l'offerta.
-    await page.goto(offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await gotoAmazon(page, offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
     const again = await detectOffer(page, trigger);
     offer.card = again.card;
   }
@@ -607,12 +639,12 @@ async function runTriggerOnPage(page, trigger) {
     // Attende la conferma "Aggiunto al carrello" (al massimo 5 s) invece di un'attesa fissa.
     await page.waitForSelector('[id*="added-to-cart"]:visible, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #sw-atc-details-single-container, #attachDisplayAddBaseAlert:visible, #huc-v2-order-row-confirm-text', { timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(300);
-    await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await gotoAmazon(page, `${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
     // Altri articoli rimasti nel carrello (es. tentativi precedenti): spostati in "Salva per dopo".
     const movedAway = await saveCartItemsForLater(page, async (line) => !(await lineHasAsin(line, trigger.asin)));
     if (movedAway) {
       console.log(`[${trigger.notificationId}] ${movedAway} altri articoli spostati dal carrello in "Salva per dopo".`);
-      await page.goto(`${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await gotoAmazon(page, `${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
     }
     await ensureSingleTargetInCart(page, trigger);
     // Titolo come appare nel carrello (appena verificato): serve per riconoscere l'articolo nel checkout.
@@ -729,7 +761,7 @@ async function runTriggerOnPage(page, trigger) {
 // Cerca l'ASIN tra gli ordini più recenti dell'account (pagina "I miei ordini").
 async function orderInHistory(page, trigger) {
   try {
-    await page.goto(`${amazonBaseUrl(trigger.marketplaceHost)}/gp/css/order-history?ref_=nav_orders_first`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await gotoAmazon(page, `${amazonBaseUrl(trigger.marketplaceHost)}/gp/css/order-history?ref_=nav_orders_first`, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.waitForSelector('.order-card, .js-order-card, #ordersContainer, .your-orders-content-container', { timeout: 6000 }).catch(() => {});
     if (/\/ap\/signin/i.test(page.url())) return false;
     const links = await page.locator(`a[href*="/dp/${trigger.asin}"], a[href*="/gp/product/${trigger.asin}"], a[href*="${trigger.asin}"]`).count().catch(() => 0);
@@ -876,7 +908,7 @@ async function cancelSubscription(page, trigger) {
   const base = amazonBaseUrl(trigger.marketplaceHost);
   const CANCEL = /annulla (?:l.)?(?:iscrizione|abbonamento)|cancel subscription|abonnement kündigen|kündigen|annuler (?:l.)?abonnement|cancelar (?:la )?suscripción|abonnement opzeggen|anuluj subskrypcję|avsluta prenumeration/i;
   try {
-    await page.goto(`${base}/auto-deliveries/subscriptionList?shipId=&ref_=mys_nav_op_D`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await gotoAmazon(page, `${base}/auto-deliveries/subscriptionList?shipId=&ref_=mys_nav_op_D`, { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.waitForTimeout(2500);
     // Scheda dell'abbonamento con questo ASIN (link prodotto) o con il titolo.
     const key = normalizeText(trigger.productTitle || '').slice(0, 25);
