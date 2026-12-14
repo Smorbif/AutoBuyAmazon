@@ -851,13 +851,17 @@ async function saveProductHtml(page, trigger, tag) {
 }
 
 const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
-const SNS_SUBMIT = /iscriviti (?:ora|adesso)|abbonati ora|subscribe now|set up now|configura ora|imposta ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu/i;
+// Testo del pulsante che conferma l'iscrizione: "Iscriviti ora", "Subscribe now"… oppure la sola parola
+// ("Subscribe", "Iscriviti"), mai frasi più lunghe come "Iscriviti e risparmia".
+const SNS_SUBMIT = /iscriviti (?:ora|adesso)|abbonati ora|subscribe now|set up now|configura ora|imposta ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu|^(?:subscribe|iscriviti|abbonati|s.abonner|suscribirse|suscríbete|abonneren|subskrybuj|prenumerera)$/i;
+// Lo stesso pulsante riconosciuto dall'id di Amazon, in qualsiasi lingua (<button> o <input> dentro il riquadro del pulsante).
+const SNS_SUBMIT_BUTTONS = '[id="rcx-subscribe-submit-button"] button, [id="rcx-subscribe-submit-button"] input, [data-action="sns-submit-btn-declarative"] button, [data-action="sns-submit-btn-declarative"] input';
 // "6 mesi" in un'opzione di frequenza ("Ogni 6 mesi", "Every 6 months", "Alle 6 Monate"…), ma non "16 mesi".
 const SIX_MONTHS = /(?:^|\D)6\s*(?::e\s*)?(?:mesi|months?|monate?|mois|meses|maanden|miesi\w*|månad\w*)/i;
 // Durata di un'opzione di frequenza: numero (facoltativo) + settimane o mesi.
 const FREQUENCY_STEP = /(\d+)?\s*(?::e\s*)?(settiman\w*|weeks?|wochen?|semaines?|semanas?|weken|tygod\w*|veck\w*|mes[ei]|months?|monate?|mois|meses|maanden|maand|miesi\w*|miesiąc\w*|månad\w*)/i;
-// Pulsanti da non premere mai al posto di "Iscriviti ora".
-const SNS_EXCLUDE = new RegExp(`${ADD_TO_CART_NAME.source}|compra ora|buy now|jetzt kaufen|acheter maintenant|comprar ahora|nu kopen|kup teraz|köp nu|prime|lista|list`, 'i');
+// Pulsanti da non premere mai al posto di "Iscriviti ora" (anche "Aggiungi l'iscrizione al carrello").
+const SNS_EXCLUDE = new RegExp(`${ADD_TO_CART_NAME.source}|carrello|cart|basket|warenkorb|einkaufswagen|panier|cesta|carrito|winkelwagen|koszyk|kundvagn|compra ora|buy now|jetzt kaufen|acheter maintenant|comprar ahora|nu kopen|kup teraz|köp nu|prime|lista|list`, 'i');
 const SNS_ROW_ATTR = 'data-keepa-sns-row';
 const SNS_SUBMIT_ATTR = 'data-keepa-sns-submit';
 const SNS_FREQUENCY_ATTR = 'data-keepa-sns-frequency';
@@ -865,21 +869,30 @@ const SNS_FREQUENCY_ATTR = 'data-keepa-sns-frequency';
 // Trova la riga "Iscriviti e risparmia" visibile del riquadro d'acquisto (accordion di Amazon) e la marca con
 // SNS_ROW_ATTR. Restituisce { id, active } oppure null; active = riga già scelta o comandi già visibili.
 async function markSubscribeRow(page) {
-  return page.evaluate(({ label, submit, step, attr }) => {
+  return page.evaluate(({ label, submit, step, attr, buttons }) => {
     // (definite qui dentro: le funzioni passate a evaluate non vedono il codice del bot)
     const shown = (el) => Boolean(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto.
+    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto
+    // (cercato prima nello stesso pulsante: Amazon ripete gli stessi id in righe diverse); per <button> il suo testo.
     const labelOf = (el) => {
+      const near = el.closest('.a-button');
       const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      const byIds = ids.map((id) => (document.getElementById(id) || {}).textContent || '').join(' ');
-      return String(el.getAttribute('aria-label') || byIds || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const byIds = ids.map((id) => ((near && [...near.querySelectorAll('[id]')].find((item) => item.id === id)) || document.getElementById(id) || {}).textContent || '').join(' ');
+      const own = el.tagName === 'BUTTON' ? el.textContent : el.value;
+      return String(el.getAttribute('aria-label') || byIds || own || el.textContent || '').replace(/\s+/g, ' ').trim();
     };
     const snsRe = new RegExp(label, 'i');
     const submitRe = new RegExp(submit, 'i');
     const stepRe = new RegExp(step, 'i');
     document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
-    const header = (el) => el.querySelector('[data-action="a-accordion"], .a-accordion-row, [role="radio"], h5');
-    const rows = [...document.querySelectorAll('#buyBoxAccordion [id*="accordionrow" i], [id*="accordionrow" i][id*="sns" i], [id*="snsaccordion" i]')].filter(shown);
+    // Intestazione della riga: mai un elemento del suo contenuto (es. le righe dell'elenco delle frequenze).
+    const header = (el) => [...el.querySelectorAll('[data-action="a-accordion"], .a-accordion-row, [role="radio"], h5')].find((item) => {
+      const content = item.closest('.a-accordion-inner');
+      return !item.closest('.a-popover, .a-popover-preload') && !(content && el.contains(content));
+    });
+    // Righe dell'accordion del riquadro d'acquisto (non le righe "frequenza" delle finestre di Amazon).
+    const rows = [...document.querySelectorAll('#buyBoxAccordion [id*="accordionrow" i], [id*="accordionrow" i][id*="sns" i], [id*="snsaccordion" i]')]
+      .filter((el) => shown(el) && !/frequency/i.test(el.id) && !el.closest('.a-popover, .a-popover-preload'));
     let row = rows.find((el) => /sns|subscri/i.test(el.id)) || rows.find((el) => snsRe.test((header(el) || el).innerText || ''));
     if (!row) {
       // Senza id riconoscibile: dal prezzo "Iscriviti e risparmia" si risale al contenitore con il pulsante di scelta.
@@ -890,16 +903,28 @@ async function markSubscribeRow(page) {
     }
     if (!row) return null;
     row.setAttribute(attr, '1');
+    const id = row.id || String(row.className || '').split(/\s+/)[0] || 'senza id';
     const head = header(row);
-    const radio = row.matches('[role="radio"]') ? row : row.querySelector('[role="radio"]');
-    const chosen = Boolean(row.closest('.a-accordion-active'))
-      || (radio && radio.getAttribute('aria-checked') === 'true')
-      || Boolean((head && head.querySelector('.a-icon-radio-active')) || row.querySelector('input[type="radio"]:checked'));
-    const controls = [...row.querySelectorAll('select, input[type="submit"], button')].filter(shown).some((el) => (el.tagName === 'SELECT'
-      ? [...el.options].some((option) => stepRe.test(option.textContent || ''))
-      : submitRe.test(labelOf(el))));
-    return { id: row.id || String(row.className || '').split(/\s+/)[0] || 'senza id', active: chosen || controls };
-  }, { label: SNS_LABEL.source, submit: SNS_SUBMIT.source, step: FREQUENCY_STEP.source, attr: SNS_ROW_ATTR }).catch(() => null);
+    // L'intestazione dell'accordion di Amazon dice da sola se la riga è aperta (aria-expanded).
+    const expanded = head ? head.getAttribute('aria-expanded') : null;
+    if (expanded === 'true' || expanded === 'false') return { id, active: expanded === 'true' };
+    // Altrimenti contano solo i segnali della riga e della sua intestazione: mai le caselle nascoste nel contenuto
+    // (le finestre precaricate di Amazon hanno caselle già spuntate anche a riga chiusa).
+    const box = row.closest('.a-accordion-active');
+    const ownBox = Boolean(box) && ![...box.querySelectorAll('[data-action="a-accordion"]')]
+      .some((item) => !row.contains(item) && !item.closest('.a-popover, .a-popover-preload'));
+    const ring = head && head.closest('[role="radio"]');
+    const radio = row.matches('[role="radio"]') ? row : (ring && row.contains(ring) ? ring : head && head.querySelector('[role="radio"]'));
+    const chosen = ownBox
+      || Boolean(radio && radio.getAttribute('aria-checked') === 'true')
+      || Boolean(head && (head.querySelector('.a-icon-radio-active') || head.querySelector('input[type="radio"]:checked')));
+    const visible = (el) => shown(el) && !el.closest('.a-popover-preload');
+    const controls = [...row.querySelectorAll(buttons)].some(visible)
+      || [...row.querySelectorAll('select, input[type="submit"], button')].filter(visible).some((el) => (el.tagName === 'SELECT'
+        ? [...el.options].some((option) => stepRe.test(option.textContent || ''))
+        : submitRe.test(labelOf(el))));
+    return { id, active: chosen || controls };
+  }, { label: SNS_LABEL.source, submit: SNS_SUBMIT.source, step: FREQUENCY_STEP.source, attr: SNS_ROW_ATTR, buttons: SNS_SUBMIT_BUTTONS }).catch(() => null);
 }
 
 async function waitForSubscribeRow(page, timeoutMs) {
@@ -922,37 +947,52 @@ async function clickSubscribeRow(page) {
   return row.click({ timeout: 6000, position: { x: 18, y: 18 } });
 }
 
-// Marca il pulsante che conferma l'iscrizione e ne restituisce il testo (null se assente): prima per testo
-// dentro la riga, poi per testo in un contenitore "Iscriviti e risparmia" (id rcx/sns, mai Prime), infine il
-// pulsante principale della riga.
+// Marca il pulsante che conferma l'iscrizione e ne restituisce il testo (null se assente): prima il pulsante
+// "Iscriviti" di Amazon riconosciuto dall'id, poi per testo, dentro la riga e poi in un contenitore
+// "Iscriviti e risparmia" (id rcx/sns, mai Prime). Mai altri pulsanti della riga, come "Aggiungi al carrello".
 async function markSubscribeSubmit(page) {
-  return page.evaluate(({ attr, mark, submit, exclude }) => {
+  return page.evaluate(({ attr, mark, submit, exclude, buttons }) => {
     // (definite qui dentro: le funzioni passate a evaluate non vedono il codice del bot)
     const shown = (el) => Boolean(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto.
+    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto
+    // (cercato prima nello stesso pulsante: Amazon ripete gli stessi id in righe diverse); per <button> il suo testo.
     const labelOf = (el) => {
+      const near = el.closest('.a-button');
       const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      const byIds = ids.map((id) => (document.getElementById(id) || {}).textContent || '').join(' ');
-      return String(el.getAttribute('aria-label') || byIds || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const byIds = ids.map((id) => ((near && [...near.querySelectorAll('[id]')].find((item) => item.id === id)) || document.getElementById(id) || {}).textContent || '').join(' ');
+      const own = el.tagName === 'BUTTON' ? el.textContent : el.value;
+      return String(el.getAttribute('aria-label') || byIds || own || el.textContent || '').replace(/\s+/g, ' ').trim();
     };
     const submitRe = new RegExp(submit, 'i');
     const excludeRe = new RegExp(exclude, 'i');
     document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
-    const clickable = (root) => [...root.querySelectorAll('input[type="submit"], input[type="button"], button, [role="button"]')].filter(shown);
+    const visible = (el) => shown(el) && !el.closest('.a-popover-preload');
+    const clickable = (root) => [...root.querySelectorAll('input[type="submit"], input[type="button"], button, [role="button"]')].filter(visible);
+    const byId = (root) => [...root.querySelectorAll(buttons)].filter((el) => visible(el) && !excludeRe.test(labelOf(el)));
+    const outsidePrime = (el) => !el.closest('[id*="prime" i]');
     const row = document.querySelector(`[${attr}]`);
-    const inRow = row ? clickable(row) : [];
-    const pick = inRow.find((el) => submitRe.test(labelOf(el)))
-      || clickable(document).find((el) => submitRe.test(labelOf(el)) && el.closest('[id*="rcx" i], [id*="sns" i]') && !el.closest('[id*="prime" i]'))
-      || inRow.find((el) => el.closest('.a-button-primary') && labelOf(el) && !excludeRe.test(labelOf(el)));
+    const pick = (row && byId(row)[0])
+      || (row && clickable(row).find((el) => submitRe.test(labelOf(el))))
+      || byId(document).find(outsidePrime)
+      || clickable(document).find((el) => submitRe.test(labelOf(el)) && el.closest('[id*="rcx" i], [id*="sns" i]') && outsidePrime(el));
     if (!pick) return null;
     pick.setAttribute(mark, '1');
-    return labelOf(pick).slice(0, 80);
-  }, { attr: SNS_ROW_ATTR, mark: SNS_SUBMIT_ATTR, submit: SNS_SUBMIT.source, exclude: SNS_EXCLUDE.source }).catch(() => null);
+    return labelOf(pick).slice(0, 80) || 'Iscriviti';
+  }, { attr: SNS_ROW_ATTR, mark: SNS_SUBMIT_ATTR, submit: SNS_SUBMIT.source, exclude: SNS_EXCLUDE.source, buttons: SNS_SUBMIT_BUTTONS }).catch(() => null);
 }
 
-// Frequenza di consegna: 6 mesi, altrimenti la più lunga disponibile. Restituisce il testo della scelta
-// (quello del menu grafico di Amazon, se c'è).
+// Giorni di un'opzione di frequenza ("3 mesi" = 90, "2 settimane" = 14), per scegliere la più lunga.
+function frequencyDays(text) {
+  const match = String(text || '').match(FREQUENCY_STEP);
+  if (!match) return 0;
+  return Number(match[1] || 1) * (/settiman|week|woch|semain|semana|weken|tygod|veck/i.test(match[2]) ? 7 : 30);
+}
+
+// Frequenza di consegna: 6 mesi, altrimenti la più lunga disponibile. Restituisce il testo della scelta mostrato
+// da Amazon. Tre forme del riquadro: <select> nativo, link "Consegna ogni: …" che apre l'elenco delle frequenze
+// in una finestra, menu a tendina grafico. Il menu della quantità non viene mai toccato.
 async function chooseSubscribeFrequency(page) {
+  const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim();
   const options = await page.evaluate(({ attr, mark, step }) => {
     const stepRe = new RegExp(step, 'i');
     document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
@@ -966,12 +1006,7 @@ async function chooseSubscribeFrequency(page) {
   }, { attr: SNS_ROW_ATTR, mark: SNS_FREQUENCY_ATTR, step: FREQUENCY_STEP.source }).catch(() => null);
   let chosen = '';
   if (options?.length) {
-    const days = (text) => {
-      const match = text.match(FREQUENCY_STEP);
-      if (!match) return 0;
-      return Number(match[1] || 1) * (/settiman|week|woch|semain|semana|weken|tygod|veck/i.test(match[2]) ? 7 : 30);
-    };
-    const pick = options.find((option) => SIX_MONTHS.test(option.text)) || [...options].sort((a, b) => days(b.text) - days(a.text))[0];
+    const pick = options.find((option) => SIX_MONTHS.test(option.text)) || [...options].sort((a, b) => frequencyDays(b.text) - frequencyDays(a.text))[0];
     const select = page.locator(`[${SNS_FREQUENCY_ATTR}]`).first();
     // Il <select> nativo di Amazon è spesso nascosto dietro il menu grafico: si imposta comunque (force).
     await select.selectOption(pick.value, { force: true, timeout: 3000 }).catch(() => {});
@@ -979,16 +1014,53 @@ async function chooseSubscribeFrequency(page) {
       chosen: element.options[element.selectedIndex]?.textContent || '',
       prompt: element.closest('.a-dropdown-container')?.querySelector('.a-dropdown-prompt')?.textContent ?? null
     })).catch(() => ({ chosen: '', prompt: null }));
-    chosen = state.chosen.replace(/\s+/g, ' ').trim();
+    chosen = clean(state.chosen);
     // Se il menu grafico mostra ancora un'altra frequenza, si sceglie "6 mesi" anche lì (sotto).
     if (state.prompt === null || SIX_MONTHS.test(state.prompt) || !SIX_MONTHS.test(chosen)) return chosen;
   }
-  // Menu a tendina di Amazon (senza <select>, o non aggiornato): si apre e si sceglie "6 mesi".
-  const prompt = page.locator(`[${SNS_ROW_ATTR}] .a-dropdown-prompt, [${SNS_ROW_ATTR}] .a-button-dropdown`).filter({ visible: true }).first();
+
+  // "Consegna ogni: 3 mesi" (riquadro attuale di Amazon): il link apre una finestra con l'elenco delle frequenze.
+  const triggerSelector = `[${SNS_ROW_ATTR}] [id*="frequency-trigger" i], [${SNS_ROW_ATTR}] .replenishment-frequency-popover a`;
+  const trigger = page.locator(triggerSelector).filter({ visible: true }).first();
+  if (await trigger.count().catch(() => 0)) {
+    const current = clean(await trigger.innerText({ timeout: 1000 }).catch(() => ''));
+    if (SIX_MONTHS.test(current)) return current;
+    await trigger.click({ timeout: 3000 }).catch(() => {});
+    const choices = page.locator('[id*="frequencyaccordionrow" i]').filter({ visible: true });
+    await page.locator('[id*="frequencyaccordionrow" i], .a-popover').filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+    if ((await choices.count().catch(() => 0)) && !(await choices.filter({ hasText: SIX_MONTHS }).count().catch(() => 0))) {
+      // "Altre opzioni" mostra anche le frequenze nascoste.
+      await page.locator('[id*="show-more-frequency" i], .show-more-frequency-options-class').filter({ visible: true }).first().click({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(300);
+    }
+    const texts = (await choices.allInnerTexts().catch(() => [])).map(clean);
+    let index = texts.findIndex((text) => SIX_MONTHS.test(text));
+    if (index < 0) index = texts.reduce((best, text, i) => (best < 0 || frequencyDays(text) > frequencyDays(texts[best]) ? i : best), -1);
+    if (index >= 0) {
+      const choice = choices.nth(index);
+      const link = choice.locator('[data-action="a-accordion"], a').first();
+      await ((await link.count().catch(() => 0)) ? link : choice).click({ timeout: 3000 }).catch(() => {});
+    } else {
+      // Elenco in un'altra forma: la voce "6 mesi" della finestra aperta, se c'è.
+      await page.locator('.a-popover a, .a-popover li').filter({ visible: true }).filter({ hasText: SIX_MONTHS }).first().click({ timeout: 2000 }).catch(() => {});
+    }
+    await page.waitForTimeout(600);
+    // Finestra ancora aperta: si chiude con la sua × (o Esc), perché non copra il pulsante "Iscriviti".
+    if (await page.locator('.a-popover').filter({ visible: true }).count().catch(() => 0)) {
+      const close = page.locator('.a-popover [data-action="a-popover-close"], .a-popover .a-button-close').filter({ visible: true }).first();
+      if (await close.count().catch(() => 0)) await close.click({ timeout: 2000 }).catch(() => {});
+      else await page.keyboard.press('Escape').catch(() => {});
+      await page.waitForTimeout(300);
+    }
+    return clean(await page.locator(triggerSelector).filter({ visible: true }).first().innerText({ timeout: 1500 }).catch(() => current));
+  }
+
+  // Menu a tendina grafico senza <select> nativo (o non aggiornato): solo quello che mostra una frequenza.
+  const prompt = page.locator(`[${SNS_ROW_ATTR}] .a-dropdown-prompt`).filter({ visible: true }).filter({ hasText: FREQUENCY_STEP }).first();
   if (!(await prompt.count().catch(() => 0))) return chosen;
   await prompt.click({ timeout: 3000 }).catch(() => {});
   await page.locator('.a-popover a, .a-popover li, .a-dropdown-link').filter({ visible: true }).filter({ hasText: SIX_MONTHS }).first().click({ timeout: 3000 }).catch(() => {});
-  return (await prompt.innerText({ timeout: 1000 }).catch(() => chosen)).replace(/\s+/g, ' ').trim();
+  return clean(await prompt.innerText({ timeout: 1000 }).catch(() => chosen));
 }
 
 // Dopo "Iscriviti ora": 'checkout' (riepilogo dell'ordine o accesso richiesto), 'product' (ancora sulla pagina
@@ -1027,11 +1099,16 @@ async function saveBuyBoxHtml(page, trigger) {
     let html = await page.evaluate(() => {
       const box = document.querySelector('#desktop_buybox') || document.querySelector('#buybox') || document.querySelector('#rightCol');
       if (!box) return '';
-      const clone = box.cloneNode(true);
-      clone.querySelectorAll('script, style, noscript, svg, iframe, [id*="contextualingress" i], [id*="glow-ingress" i], [id*="location" i]').forEach((el) => el.remove());
-      clone.querySelectorAll('input[type="hidden"]').forEach((el) => el.setAttribute('value', ''));
+      // Anche le finestre di Amazon aperte in quel momento (es. elenco delle frequenze), che stanno fuori dal riquadro.
+      const popovers = [...document.querySelectorAll('.a-popover')].filter((el) => !box.contains(el) && el.getClientRects().length);
+      const parts = [box, ...popovers].map((el) => {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('script, style, noscript, svg, iframe, [id*="contextualingress" i], [id*="glow-ingress" i], [id*="location" i]').forEach((item) => item.remove());
+        clone.querySelectorAll('input[type="hidden"]').forEach((item) => item.setAttribute('value', ''));
+        return clone.outerHTML;
+      });
       const panel = document.querySelector('#all-offers-display, #aod-container');
-      return `<!-- ${location.pathname} · pannello "Tutte le offerte": ${panel ? 'presente' : 'assente'} -->\n${clone.outerHTML}`;
+      return `<!-- ${location.pathname} · pannello "Tutte le offerte": ${panel ? 'presente' : 'assente'} · finestre aperte: ${popovers.length} -->\n${parts.join('\n<!-- finestra aperta -->\n')}`;
     });
     if (!html) return null;
     const name = String(trigger.accountName || '').trim();
@@ -1075,10 +1152,10 @@ async function subscribeAttempt(page, trigger, offer, { snsCents, oneTimeCents, 
     state.retry = false;
   }
 
-  // Il contenuto della riga (frequenza, pulsante) può arrivare qualche secondo dopo la selezione.
+  // Il contenuto della riga (frequenza, pulsante) può arrivare qualche secondo dopo la selezione (VPS lenta).
   const waitForSubmit = async () => {
     let found = await markSubscribeSubmit(page);
-    for (let wait = 0; !found && wait < 15; wait += 1) {
+    for (let wait = 0; !found && wait < 25; wait += 1) {
       await page.waitForTimeout(400);
       found = await markSubscribeSubmit(page);
     }
@@ -1204,11 +1281,14 @@ async function cancelSubscription(page, trigger) {
 async function tryBuyNow(page, trigger) {
   // Esito: 'used' (al checkout), 'skipped' (pulsante assente, pagina intatta), 'fallback' (premuto ma da ripiegare).
   try {
+    const buyNow = page.locator('#buy-now-button, input[name="submit.buy-now"]').first();
+    // Pagina senza "Compra ora" (es. solo "Aggiungi al carrello" e "Aggiungi alla consegna"): la pagina resta
+    // com'è, con il pannello offerte aperto, e si passa subito al carrello senza ricaricarla.
+    if (!(await buyNow.count().catch(() => 0))) return 'skipped';
     // Chiude il pannello "Tutte le offerte" che copre il pulsante.
     await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
     await page.keyboard.press('Escape').catch(() => {});
-    const buyNow = page.locator('#buy-now-button, input[name="submit.buy-now"]').first();
-    if (!(await buyNow.count().catch(() => 0)) || !(await buyNow.isVisible().catch(() => false))) return 'fallback';
+    if (!(await buyNow.isVisible().catch(() => false))) return 'fallback';
     logActivity('info', `Ordine di ${trigger.asin}: uso "Compra ora" (Buy Box), senza passare dal carrello.`);
     await buyNow.click({ timeout: 10000 });
     // Il checkout può aprirsi come pagina o come finestra sovrapposta ("turbo checkout").
