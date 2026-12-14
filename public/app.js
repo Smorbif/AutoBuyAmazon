@@ -3,7 +3,7 @@ const translations = {
   it: {
     documentTitle: 'Keepa Buyer — Pannello', brandSubtitle: 'Amazon Europa · Resale', mainNavigation: 'Navigazione principale',
     navOverview: 'Panoramica', navSetup: 'Configurazione', navActivity: 'Attività', navAccounts: 'Account', navControl: 'Controllo', sectionSetup: 'Configurazione', sectionSetupDesc: 'Fonte degli avvisi Keepa, prezzi, spedizione e protezioni applicate a ogni ordine.', sectionAccounts: 'Account collegati', sectionAccountsDesc: 'Telegram o sito Keepa per ricevere gli avvisi, Amazon per acquistare.', sectionControl: 'Controllo', sectionControlDesc: 'Avvia o ferma il monitoraggio e abilita gli acquisti automatici.', sectionActivity: 'Attività', sectionActivityDesc: 'Gli avvisi ricevuti, l’esito di ogni ordine e il registro del sistema.', localProcessing: 'Elaborazione locale',
-    breadcrumbAutomation: 'Automazioni', breadcrumbKeepa: 'Acquisto Keepa', refreshStatus: 'Aggiorna stato',
+    breadcrumbAutomation: 'Automazioni', breadcrumbKeepa: 'Acquisto Keepa', refreshStatus: 'Aggiorna stato', refreshDone: 'Stato aggiornato alle {time}.',
     heroEyebrow: 'MONITORAGGIO PREZZI', heroTitle: 'Pronto a cogliere<br>un’offerta <em>Resale</em>.',
     heroDescription: 'Scegli Telegram oppure il sito Keepa come fonte degli avvisi e collega il tuo account Amazon. Il programma segue il marketplace indicato dal link dell’avviso e applica i limiti impostati.',
     serviceStatus: 'Stato servizi', amazonEuropeLabel: 'AMAZON EUROPA', monitorStatusHint: 'Attiva gli acquisti automatici con il pulsante qui sotto',
@@ -62,7 +62,7 @@ const translations = {
   en: {
     documentTitle: 'Keepa Buyer — Dashboard', brandSubtitle: 'Amazon Europe · Resale', mainNavigation: 'Main navigation',
     navOverview: 'Overview', navSetup: 'Setup', navActivity: 'Activity', navAccounts: 'Accounts', navControl: 'Control', sectionSetup: 'Setup', sectionSetupDesc: 'Keepa alert source, prices, shipping and the safeguards applied to every order.', sectionAccounts: 'Connected accounts', sectionAccountsDesc: 'Telegram or the Keepa website to receive alerts, Amazon to buy.', sectionControl: 'Control', sectionControlDesc: 'Start or stop monitoring and enable automatic purchases.', sectionActivity: 'Activity', sectionActivityDesc: 'Received alerts, the outcome of each order and the system log.', localProcessing: 'Local processing',
-    breadcrumbAutomation: 'Automations', breadcrumbKeepa: 'Keepa purchasing', refreshStatus: 'Refresh status',
+    breadcrumbAutomation: 'Automations', breadcrumbKeepa: 'Keepa purchasing', refreshStatus: 'Refresh status', refreshDone: 'Status refreshed at {time}.',
     heroEyebrow: 'PRICE MONITORING', heroTitle: 'Ready to catch<br>a <em>Resale</em> deal.',
     heroDescription: 'Choose Telegram or the Keepa website for alerts and connect your Amazon account. The program follows the marketplace in the alert link and applies your limits.',
     serviceStatus: 'Service status', amazonEuropeLabel: 'AMAZON EUROPE', monitorStatusHint: 'Enable automatic purchases with the button below',
@@ -467,6 +467,7 @@ async function refresh() {
     $('#keepaConnectionCard h3').textContent = keepaReady ? tr('keepaConnectedTitle') : tr('keepaCardTitle');
     $('#amazonConnectionCard h3').textContent = amazonReady ? tr('amazonConnectedTitle') : tr('amazonCardTitle');
     $('#autoBuyStatus').innerHTML = `<span class="tiny-dot"></span>${state.autoBuy ? tr('autoBuyActive') : tr('autoBuyInactive')}`;
+    $('#autoBuyStatus').classList.toggle('active', Boolean(state.autoBuy));
     const sourceName = displayedSource === 'keepa-web' ? tr('sourceKeepaName') : tr('sourceTelegramName');
     $('#monitorDescription').textContent = state.autoBuy
       ? tr('monitorOrdersDescription', { source: sourceName })
@@ -520,9 +521,30 @@ async function refresh() {
     latestActivity = state.activity || [];
     renderActivity(latestActivity.filter((entry) => entry.time > hiddenThrough));
     updateInteractive(state);
+    return true;
   } catch (error) {
     showToast(tr('panelUnavailable', { message: error.message }), true);
+    return false;
   }
+}
+
+// Pulsante "Aggiorna stato": i dati si aggiornano già ogni 2,5 secondi, quindi qui serve un riscontro visibile
+// (icona che gira e messaggio con l'ora), altrimenti sembra che il pulsante non faccia nulla.
+async function manualRefresh() {
+  const button = $('#refreshButton');
+  if (button.classList.contains('spinning')) return;
+  button.classList.add('spinning');
+  button.setAttribute('aria-busy', 'true');
+  const started = Date.now();
+  const ok = await refresh();
+  // Messaggio subito, con l'ora in cui i dati sono stati letti: se poco dopo il controllo automatico
+  // trova il pannello irraggiungibile, il suo messaggio di errore non viene coperto da questo.
+  if (ok) showToast(tr('refreshDone', { time: new Date().toLocaleTimeString(currentLanguage === 'en' ? 'en-GB' : 'it-IT') }));
+  // L'icona si ferma solo a giro completo (0,7 s per giro), così non torna indietro di scatto.
+  const elapsed = Date.now() - started;
+  await new Promise((resolve) => setTimeout(resolve, Math.ceil(Math.max(elapsed, 1) / 700) * 700 - elapsed));
+  button.classList.remove('spinning');
+  button.removeAttribute('aria-busy');
 }
 
 $('#configForm').addEventListener('submit', async (event) => {
@@ -684,7 +706,7 @@ $('#autoBuyDisableButton').addEventListener('click', async () => {
     await refresh();
   } catch (error) { showToast(error.message, true); }
 });
-$('#refreshButton').addEventListener('click', refresh);
+$('#refreshButton').addEventListener('click', manualRefresh);
 $('#clearLogButton').addEventListener('click', () => {
   hiddenThrough = latestActivity.at(-1)?.time || new Date().toISOString();
   renderActivity([]);
