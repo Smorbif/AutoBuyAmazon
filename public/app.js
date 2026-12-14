@@ -537,10 +537,14 @@ async function manualRefresh() {
   button.setAttribute('aria-busy', 'true');
   const started = Date.now();
   const ok = await refresh();
-  await new Promise((resolve) => setTimeout(resolve, Math.max(0, 600 - (Date.now() - started))));
+  // Messaggio subito, con l'ora in cui i dati sono stati letti: se poco dopo il controllo automatico
+  // trova il pannello irraggiungibile, il suo messaggio di errore non viene coperto da questo.
+  if (ok) showToast(tr('refreshDone', { time: new Date().toLocaleTimeString(currentLanguage === 'en' ? 'en-GB' : 'it-IT') }));
+  // L'icona si ferma solo a giro completo (0,7 s per giro), così non torna indietro di scatto.
+  const elapsed = Date.now() - started;
+  await new Promise((resolve) => setTimeout(resolve, Math.ceil(Math.max(elapsed, 1) / 700) * 700 - elapsed));
   button.classList.remove('spinning');
   button.removeAttribute('aria-busy');
-  if (ok) showToast(tr('refreshDone', { time: new Date().toLocaleTimeString(currentLanguage === 'en' ? 'en-GB' : 'it-IT') }));
 }
 
 $('#configForm').addEventListener('submit', async (event) => {
