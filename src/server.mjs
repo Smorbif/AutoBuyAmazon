@@ -181,25 +181,36 @@ const ORDER_TOTAL_LABEL = /totale (?:dell['’])?ordine|importo totale|order tot
 const OFFER_READY_SELECTOR = '#aod-pinned-offer, #aod-offer, .olpOffer, #add-to-cart-button, #outOfStock, #availability';
 const ADD_TO_CART_NAME = /aggiungi al carrello|add to (?:cart|basket)|in den einkaufswagen|ajouter au panier|añadir a (?:la )?cesta|in winkelwagen|do koszyka|kundvagnen/i;
 
+// Testo del primo elemento di ogni selettore dentro root, letto in un colpo solo e senza attese:
+// la pagina è già pronta, quindi un selettore assente non deve costare un secondo di timeout.
+async function quickTexts(root, selectors, { inner = false } = {}) {
+  return root.evaluate((element, { selectors, inner }) => selectors.map((selector) => {
+    const node = element.querySelector(selector);
+    return node ? String((inner ? node.innerText : node.textContent) || '') : '';
+  }), { selectors, inner }, { timeout: 3000 }).catch(() => selectors.map(() => ''));
+}
+
+const CARD_PRICE_SELECTORS = [
+  '.priceToPay .a-offscreen', '.priceToPay .aok-offscreen', '.apexPriceToPay .a-offscreen',
+  '[id^="aod-price-"] .a-offscreen', '[id^="aod-price-"] .aok-offscreen',
+  '.a-price:not(.a-text-price) .a-offscreen', '.a-price:not(.a-text-price) .aok-offscreen', '.a-price:not(.a-text-price)'
+];
+
 async function cardPriceCents(card, currency) {
   // Prima il prezzo da pagare, poi qualsiasi prezzo non barrato.
-  for (const selector of [
-    '.priceToPay .a-offscreen', '.priceToPay .aok-offscreen', '.apexPriceToPay .a-offscreen',
-    '[id^="aod-price-"] .a-offscreen', '[id^="aod-price-"] .aok-offscreen',
-    '.a-price:not(.a-text-price) .a-offscreen', '.a-price:not(.a-text-price) .aok-offscreen', '.a-price:not(.a-text-price)'
-  ]) {
-    const value = await card.locator(selector).first().textContent({ timeout: 1000 }).catch(() => '');
+  for (const value of await quickTexts(card, CARD_PRICE_SELECTORS)) {
     const cents = extractMarketplaceMinor(value, currency);
     if (cents !== null) return cents;
   }
-  const text = await card.innerText().catch(() => '');
+  const text = await card.innerText({ timeout: 3000 }).catch(() => '');
   return extractMarketplaceMinor(text, currency);
 }
 
+const CARD_REFERENCE_SELECTORS = ['.apex-basisprice-value .a-offscreen', '.a-text-price[data-a-strike="true"] .a-offscreen', '.basisPrice .a-offscreen', '.a-text-price .a-offscreen'];
+
 // Prezzo di riferimento barrato ("Prezzo consigliato", "Prezzo più basso degli ultimi 30 giorni", "Was").
 async function cardReferenceCents(card, currency) {
-  for (const selector of ['.apex-basisprice-value .a-offscreen', '.a-text-price[data-a-strike="true"] .a-offscreen', '.basisPrice .a-offscreen', '.a-text-price .a-offscreen']) {
-    const value = await card.locator(selector).first().textContent({ timeout: 500 }).catch(() => '');
+  for (const value of await quickTexts(card, CARD_REFERENCE_SELECTORS)) {
     const cents = extractMarketplaceMinor(value, currency);
     if (cents !== null) return cents;
   }
@@ -272,11 +283,14 @@ async function detectOffer(page, trigger) {
   let skippedByCondition = 0;
   for (const item of cards) {
     const { priceCard, actionCard, fallbackPriceCard } = item;
-    const heading = item.buyBox ? '' : await priceCard.locator('#aod-offer-heading').first().innerText({ timeout: 500 }).catch(() => '');
-    const seller = item.buyBox
-      ? await page.locator('#merchantInfoFeature_feature_div #sellerProfileTriggerId, #merchantInfoFeature_feature_div .offer-display-feature-text-message, #merchant-info').first().innerText({ timeout: 500 }).catch(() => '')
-      : await (item.sellerCard || priceCard).locator('#aod-offer-soldBy a, #aod-offer-soldBy .a-col-right').first().innerText({ timeout: 500 })
-        .catch(() => (item.sellerCard || priceCard).locator('#aod-offer-soldBy').first().innerText({ timeout: 500 }).catch(() => ''));
+    const [heading] = item.buyBox ? [''] : await quickTexts(priceCard, ['#aod-offer-heading'], { inner: true });
+    let seller;
+    if (item.buyBox) {
+      [seller] = await quickTexts(page.locator('html'), ['#merchantInfoFeature_feature_div #sellerProfileTriggerId, #merchantInfoFeature_feature_div .offer-display-feature-text-message, #merchant-info'], { inner: true });
+    } else {
+      const [soldByLink, soldByBox] = await quickTexts(item.sellerCard || priceCard, ['#aod-offer-soldBy a, #aod-offer-soldBy .a-col-right', '#aod-offer-soldBy'], { inner: true });
+      seller = soldByLink.trim() ? soldByLink : soldByBox;
+    }
     const offerCondition = { ...classifyAmazonOffer(heading, seller), featured: Boolean(item.featured || item.buyBox) };
     if (!offerMatchesCondition(offerCondition, trigger.condition)) {
       skippedByCondition += 1;

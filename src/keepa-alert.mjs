@@ -3,7 +3,8 @@ import { extractMarketplaceMinor } from './common.mjs';
 // "Ottime notizie: il prezzo Nuovo su amazon.it per '…' è cambiato": Keepa lo invia quando il prezzo
 // cambia di nuovo restando sotto la soglia desiderata.
 const CHANGED = /^\s*(?:ottime notizie|great news|gute nachrichten|bonne nouvelle|buenas noticias|goed nieuws|goda nyheter|dobra wiadomo)[\s\S]*(?:è cambiato|has changed|hat sich ge[aä]ndert|a chang[eé]|ha cambiado|is gewijzigd|har [aä]ndrats|zmieni)/i;
-const REACHED = /(?:ha raggiunto il prezzo che desideri|has reached your desired price|reached your desired price|hat den gew[uü]nschten preis erreicht|a atteint le prix souhait[eé]|ha alcanzado el precio deseado|heeft de gewenste prijs bereikt|har n[aå]tt ditt [oö]nskade pris)/i;
+// Anche le varianti "ha raggiunto nuovamente il prezzo che desideri", "has reached your desired price again", ecc.
+const REACHED = /raggiunto(?:\s+\S+){0,3}?\s+il prezzo che desideri|reached(?:\s+\S+){0,3}?\s+your desired price|gew[uü]nschten preis(?:\s+\S+){0,2}?\s+erreicht|atteint(?:\s+\S+){0,3}?\s+le prix souhait[eé]|alcanza(?:do|r)(?:\s+\S+){0,3}?\s+el precio deseado|gewenste prijs(?:\s+\S+){0,2}?\s+bereikt|n[aå]tt ditt [oö]nskade pris/i;
 
 export function keepaAlertKind(text) {
   if (REACHED.test(text)) return 'reached';

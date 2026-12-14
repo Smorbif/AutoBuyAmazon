@@ -22,7 +22,7 @@ const KEEPA_PATTERNS = [
   ['new', /nuovo|\bnew\b|\bneu\b|\bneuf\b|\bnuevo\b|\bnieuw\b|\bnowy\b|\bny\b/i]
 ];
 
-const REACHED = /ha raggiunto il prezzo|reached your desired price|gew[uü]nschten preis|prix souhait|precio deseado|gewenste prijs|[oö]nskade pris/i;
+const REACHED = /ha raggiunto|reached(?:\s+\S+){0,3}?\s+your desired price|gew[uü]nschten preis|prix souhait|precio deseado|gewenste prijs|[oö]nskade pris/i;
 
 function gradeOf(text) {
   for (const grade of USED_GRADES) if (GRADE_PATTERNS[grade].test(text)) return grade;
