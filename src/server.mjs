@@ -51,6 +51,11 @@ function humanizeChildLine(rawLine, level, stack) {
   const rules = [
     [/Running teleproto version/i, null],
     [/\[INFO\].*Connected to dc/i, { level: 'info', message: 'Telegram: connesso ai server.' }],
+    // teleproto scrive "Connection to dc N closed (…)" quando la connessione cade e "Handling reconnect!"
+    // quando è già di nuovo attiva: prima la seconda riga veniva mostrata come "connessione persa".
+    [/Connection to dc \d+ closed/i, { level: 'warning', message: 'Telegram: connessione persa, riconnessione in corso…' }],
+    [/Handling reconnect/i, { level: 'success', message: 'Telegram: connessione ripristinata.' }],
+    [/Error while trying to reconnect|Reconnect handler failed/i, { level: 'warning', message: 'Telegram: problema durante la riconnessione; se continua, il monitoraggio si riavvia da solo.' }],
     [/\[INFO\].*(?:Disconnecting|Disconnected|connection closed)/i, { level: 'warning', message: 'Telegram: connessione chiusa.' }],
     [/(?:Reconnecting|Connection to .* lost|reconnect)/i, { level: 'warning', message: 'Telegram: connessione persa, riconnessione in corso…' }],
     [/failed \(attempt (\d+)\):\s*(?:connect\s+)?(E[A-Z]+)/i, (m) => ({ level: 'warning', message: `Telegram: ${{
