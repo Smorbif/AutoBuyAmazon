@@ -460,14 +460,15 @@ async function ensureSingleTargetInCart(page, trigger) {
 
 const DEBUG_DIR_NAME = 'debug';
 const DEBUG_FILE = /^[A-Za-z0-9._-]{1,200}\.png$/;
+const DEBUG_HTML_FILE = /^sns-[A-Za-z0-9]{1,20}-\d{1,16}\.html$/;
 
-async function saveDebugScreenshot(page, notificationId) {
+async function saveDebugScreenshot(page, notificationId, { fullPage = true } = {}) {
   try {
     if (page.isClosed() || /^about:blank$/.test(page.url())) return null;
     const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
     await mkdir(dir, { recursive: true });
     const name = `${String(notificationId).replace(/[^A-Za-z0-9._-]/g, '_')}.png`;
-    await page.screenshot({ path: path.join(dir, name), fullPage: true, timeout: 15000 });
+    await page.screenshot({ path: path.join(dir, name), fullPage, timeout: 15000 });
     // Tiene solo le 30 schermate più recenti.
     const { readdir, stat, unlink } = await import('node:fs/promises');
     const files = await Promise.all((await readdir(dir)).filter((file) => DEBUG_FILE.test(file))
@@ -487,6 +488,12 @@ async function runTrigger(trigger) {
     const result = await runTriggerOnPage(page, trigger);
     trigger.mark?.('conferma ordine');
     trigger.reportTimings?.();
+    if (trigger.snsFailure) {
+      // "Iscriviti e risparmia" non riuscito: schermata e riquadro d'acquisto restano collegati all'avviso.
+      result.debugImage = result.debugImage || trigger.snsFailure.image || undefined;
+      if (trigger.snsFailure.html) result.debugHtml = trigger.snsFailure.html;
+      result.note = [result.note, '"Iscriviti e risparmia" non riuscito: acquistato con l\'acquisto singolo (motivo nel registro).'].filter(Boolean).join(' ');
+    }
     if (trigger.usedSubscribe && ['ordered', 'payment_declined', 'order_unconfirmed'].includes(result.status)) {
       result.subscribeSave = true;
       if (settings.subscribeCancel) {
@@ -512,6 +519,7 @@ async function runTrigger(trigger) {
     trigger.reportTimings?.();
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
     error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
+    if (trigger.snsFailure?.html) error.debugHtml = trigger.snsFailure.html;
     // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
     if (trigger.addedToCart && !page.isClosed()) {
       try {
@@ -580,6 +588,7 @@ async function runTriggerOnPage(page, trigger) {
 
   const accountLabel = await page.locator('#nav-link-accountList-nav-line-1').first().innerText({ timeout: 3000 }).catch(() => '');
   const signedOut = /^\s*(?:hello,?\s*sign in|ciao,?\s*accedi|hallo,?\s*anmelden|bonjour,?\s*identifiez-vous|hola,?\s*identif[ií]cate|sign in|accedi|anmelden)/i.test(accountLabel);
+  trigger.accountName = accountLabel.trim().replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '');
   if (!signedOut && accountLabel.trim()) {
     await recordAmazonMarket(trigger.marketplaceHost, accountLabel.trim().replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '')).catch(() => {});
   }
@@ -603,7 +612,7 @@ async function runTriggerOnPage(page, trigger) {
   if (!settings.autoBuy) return { status: 'dry_run', offerCents: offer.cents };
 
   // "Iscriviti e risparmia": se per l'offerta in evidenza costa meno dell'acquisto singolo (ed è entro i limiti),
-  // si sceglie l'abbonamento con frequenza 6 mesi; dopo l'ordine l'abbonamento viene annullato.
+  // si sceglie l'abbonamento con frequenza 6 mesi (annullato dopo l'ordine solo se SUBSCRIBE_CANCEL=true).
   if (offer.coupon && offer.featured) {
     logActivity('info', `Coupon trovato per ${trigger.asin}: ${offer.coupon.text} (prezzo con coupon ${formatMarketplacePrice(offer.effectiveCents, trigger.currency)}).`);
     await applyCoupon(page, trigger);
@@ -615,7 +624,7 @@ async function runTriggerOnPage(page, trigger) {
   }
   if (!settings.subscribeSave) logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: disattivato nel pannello.`);
   if (settings.subscribeSave && offer.featured) {
-    const sns = await trySubscribeAndSave(page, trigger, offer);
+    const sns = await trySubscribeAndSave(page, trigger, offer, offersUrl);
     if (sns === 'used') {
       usedSubscribe = true;
       trigger.usedSubscribe = true;
@@ -842,12 +851,272 @@ async function saveProductHtml(page, trigger, tag) {
 }
 
 const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
-const SNS_SUBMIT = /iscriviti ora|subscribe now|set up now|configura ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu/i;
-const SIX_MONTHS = /^\s*(?:ogni\s*)?6\s*mesi|^\s*(?:every\s*)?6\s*months|^\s*(?:alle\s*)?6\s*monate|^\s*(?:tous les\s*)?6\s*mois|^\s*(?:cada\s*)?6\s*meses|6\s*maanden|6\s*miesi|6\s*månader/i;
+const SNS_SUBMIT = /iscriviti (?:ora|adesso)|abbonati ora|subscribe now|set up now|configura ora|imposta ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu/i;
+// "6 mesi" in un'opzione di frequenza ("Ogni 6 mesi", "Every 6 months", "Alle 6 Monate"…), ma non "16 mesi".
+const SIX_MONTHS = /(?:^|\D)6\s*(?::e\s*)?(?:mesi|months?|monate?|mois|meses|maanden|miesi\w*|månad\w*)/i;
+// Durata di un'opzione di frequenza: numero (facoltativo) + settimane o mesi.
+const FREQUENCY_STEP = /(\d+)?\s*(?::e\s*)?(settiman\w*|weeks?|wochen?|semaines?|semanas?|weken|tygod\w*|veck\w*|mes[ei]|months?|monate?|mois|meses|maanden|maand|miesi\w*|miesiąc\w*|månad\w*)/i;
+// Pulsanti da non premere mai al posto di "Iscriviti ora".
+const SNS_EXCLUDE = new RegExp(`${ADD_TO_CART_NAME.source}|compra ora|buy now|jetzt kaufen|acheter maintenant|comprar ahora|nu kopen|kup teraz|köp nu|prime|lista|list`, 'i');
+const SNS_ROW_ATTR = 'data-keepa-sns-row';
+const SNS_SUBMIT_ATTR = 'data-keepa-sns-submit';
+const SNS_FREQUENCY_ATTR = 'data-keepa-sns-frequency';
+
+// Trova la riga "Iscriviti e risparmia" visibile del riquadro d'acquisto (accordion di Amazon) e la marca con
+// SNS_ROW_ATTR. Restituisce { id, active } oppure null; active = riga già scelta o comandi già visibili.
+async function markSubscribeRow(page) {
+  return page.evaluate(({ label, submit, step, attr }) => {
+    // (definite qui dentro: le funzioni passate a evaluate non vedono il codice del bot)
+    const shown = (el) => Boolean(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto.
+    const labelOf = (el) => {
+      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+      const byIds = ids.map((id) => (document.getElementById(id) || {}).textContent || '').join(' ');
+      return String(el.getAttribute('aria-label') || byIds || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+    };
+    const snsRe = new RegExp(label, 'i');
+    const submitRe = new RegExp(submit, 'i');
+    const stepRe = new RegExp(step, 'i');
+    document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
+    const header = (el) => el.querySelector('[data-action="a-accordion"], .a-accordion-row, [role="radio"], h5');
+    const rows = [...document.querySelectorAll('#buyBoxAccordion [id*="accordionrow" i], [id*="accordionrow" i][id*="sns" i], [id*="snsaccordion" i]')].filter(shown);
+    let row = rows.find((el) => /sns|subscri/i.test(el.id)) || rows.find((el) => snsRe.test((header(el) || el).innerText || ''));
+    if (!row) {
+      // Senza id riconoscibile: dal prezzo "Iscriviti e risparmia" si risale al contenitore con il pulsante di scelta.
+      let el = [...document.querySelectorAll('#sns-base-price, [id*="sns" i][id*="price" i]')].find(shown) || null;
+      for (; el && el !== document.body; el = el.parentElement) {
+        if (/accordionrow/i.test(el.id || '') || el.querySelector('[role="radio"], .a-accordion-radio, input[type="radio"]')) { row = el; break; }
+      }
+    }
+    if (!row) return null;
+    row.setAttribute(attr, '1');
+    const head = header(row);
+    const radio = row.matches('[role="radio"]') ? row : row.querySelector('[role="radio"]');
+    const chosen = Boolean(row.closest('.a-accordion-active'))
+      || (radio && radio.getAttribute('aria-checked') === 'true')
+      || Boolean((head && head.querySelector('.a-icon-radio-active')) || row.querySelector('input[type="radio"]:checked'));
+    const controls = [...row.querySelectorAll('select, input[type="submit"], button')].filter(shown).some((el) => (el.tagName === 'SELECT'
+      ? [...el.options].some((option) => stepRe.test(option.textContent || ''))
+      : submitRe.test(labelOf(el))));
+    return { id: row.id || String(row.className || '').split(/\s+/)[0] || 'senza id', active: chosen || controls };
+  }, { label: SNS_LABEL.source, submit: SNS_SUBMIT.source, step: FREQUENCY_STEP.source, attr: SNS_ROW_ATTR }).catch(() => null);
+}
+
+async function waitForSubscribeRow(page, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let row = await markSubscribeRow(page);
+  while (!row?.active && Date.now() < deadline) {
+    await page.waitForTimeout(400);
+    row = await markSubscribeRow(page);
+  }
+  return row;
+}
+
+// Clic sull'intestazione della riga (non al centro del contenitore, che a riga aperta contiene altri comandi).
+async function clickSubscribeRow(page) {
+  const row = page.locator(`[${SNS_ROW_ATTR}]`).first();
+  for (const selector of ['[data-action="a-accordion"]', 'a.a-accordion-row', '.a-accordion-radio', '[role="radio"]', 'input[type="radio"]', 'h5']) {
+    const target = row.locator(selector).filter({ visible: true }).first();
+    if (await target.count().catch(() => 0)) return target.click({ timeout: 6000 });
+  }
+  return row.click({ timeout: 6000, position: { x: 18, y: 18 } });
+}
+
+// Marca il pulsante che conferma l'iscrizione e ne restituisce il testo (null se assente): prima per testo
+// dentro la riga, poi per testo in un contenitore "Iscriviti e risparmia" (id rcx/sns, mai Prime), infine il
+// pulsante principale della riga.
+async function markSubscribeSubmit(page) {
+  return page.evaluate(({ attr, mark, submit, exclude }) => {
+    // (definite qui dentro: le funzioni passate a evaluate non vedono il codice del bot)
+    const shown = (el) => Boolean(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto.
+    const labelOf = (el) => {
+      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+      const byIds = ids.map((id) => (document.getElementById(id) || {}).textContent || '').join(' ');
+      return String(el.getAttribute('aria-label') || byIds || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+    };
+    const submitRe = new RegExp(submit, 'i');
+    const excludeRe = new RegExp(exclude, 'i');
+    document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
+    const clickable = (root) => [...root.querySelectorAll('input[type="submit"], input[type="button"], button, [role="button"]')].filter(shown);
+    const row = document.querySelector(`[${attr}]`);
+    const inRow = row ? clickable(row) : [];
+    const pick = inRow.find((el) => submitRe.test(labelOf(el)))
+      || clickable(document).find((el) => submitRe.test(labelOf(el)) && el.closest('[id*="rcx" i], [id*="sns" i]') && !el.closest('[id*="prime" i]'))
+      || inRow.find((el) => el.closest('.a-button-primary') && labelOf(el) && !excludeRe.test(labelOf(el)));
+    if (!pick) return null;
+    pick.setAttribute(mark, '1');
+    return labelOf(pick).slice(0, 80);
+  }, { attr: SNS_ROW_ATTR, mark: SNS_SUBMIT_ATTR, submit: SNS_SUBMIT.source, exclude: SNS_EXCLUDE.source }).catch(() => null);
+}
+
+// Frequenza di consegna: 6 mesi, altrimenti la più lunga disponibile. Restituisce il testo della scelta
+// (quello del menu grafico di Amazon, se c'è).
+async function chooseSubscribeFrequency(page) {
+  const options = await page.evaluate(({ attr, mark, step }) => {
+    const stepRe = new RegExp(step, 'i');
+    document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
+    const row = document.querySelector(`[${attr}]`);
+    const selects = [...(row ? row.querySelectorAll('select') : []),
+      ...document.querySelectorAll('select[name*="requency" i], select[id*="requency" i], select[id*="rcx" i], select[name*="subscri" i]')];
+    const select = selects.find((item) => [...item.options].some((option) => stepRe.test(option.textContent || '')));
+    if (!select) return null;
+    select.setAttribute(mark, '1');
+    return [...select.options].map((option) => ({ value: option.value, text: String(option.textContent || '').replace(/\s+/g, ' ').trim() }));
+  }, { attr: SNS_ROW_ATTR, mark: SNS_FREQUENCY_ATTR, step: FREQUENCY_STEP.source }).catch(() => null);
+  let chosen = '';
+  if (options?.length) {
+    const days = (text) => {
+      const match = text.match(FREQUENCY_STEP);
+      if (!match) return 0;
+      return Number(match[1] || 1) * (/settiman|week|woch|semain|semana|weken|tygod|veck/i.test(match[2]) ? 7 : 30);
+    };
+    const pick = options.find((option) => SIX_MONTHS.test(option.text)) || [...options].sort((a, b) => days(b.text) - days(a.text))[0];
+    const select = page.locator(`[${SNS_FREQUENCY_ATTR}]`).first();
+    // Il <select> nativo di Amazon è spesso nascosto dietro il menu grafico: si imposta comunque (force).
+    await select.selectOption(pick.value, { force: true, timeout: 3000 }).catch(() => {});
+    const state = await select.evaluate((element) => ({
+      chosen: element.options[element.selectedIndex]?.textContent || '',
+      prompt: element.closest('.a-dropdown-container')?.querySelector('.a-dropdown-prompt')?.textContent ?? null
+    })).catch(() => ({ chosen: '', prompt: null }));
+    chosen = state.chosen.replace(/\s+/g, ' ').trim();
+    // Se il menu grafico mostra ancora un'altra frequenza, si sceglie "6 mesi" anche lì (sotto).
+    if (state.prompt === null || SIX_MONTHS.test(state.prompt) || !SIX_MONTHS.test(chosen)) return chosen;
+  }
+  // Menu a tendina di Amazon (senza <select>, o non aggiornato): si apre e si sceglie "6 mesi".
+  const prompt = page.locator(`[${SNS_ROW_ATTR}] .a-dropdown-prompt, [${SNS_ROW_ATTR}] .a-button-dropdown`).filter({ visible: true }).first();
+  if (!(await prompt.count().catch(() => 0))) return chosen;
+  await prompt.click({ timeout: 3000 }).catch(() => {});
+  await page.locator('.a-popover a, .a-popover li, .a-dropdown-link').filter({ visible: true }).filter({ hasText: SIX_MONTHS }).first().click({ timeout: 3000 }).catch(() => {});
+  return (await prompt.innerText({ timeout: 1000 }).catch(() => chosen)).replace(/\s+/g, ' ').trim();
+}
+
+// Dopo "Iscriviti ora": 'checkout' (riepilogo dell'ordine o accesso richiesto), 'product' (ancora sulla pagina
+// prodotto: nessun ordine possibile), 'turbo' (checkout rapido sovrapposto, chiuso) o 'elsewhere' (pagina inattesa).
+async function waitForSubscribeCheckout(page, trigger, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) return 'checkout';
+    if (/\/(?:checkout|gp\/buy)\/|\/ap\/(?:signin|mfa|cvf)/i.test(page.url())) return 'checkout';
+    // Checkout rapido sovrapposto (come per "Compra ora"): non gestito, si chiude e si usa l'acquisto singolo.
+    if (await page.locator('#turbo-checkout-iframe, #turbo-checkout-panel-container').count().catch(() => 0)) {
+      await page.keyboard.press('Escape').catch(() => {});
+      return 'turbo';
+    }
+    await page.waitForTimeout(400);
+  }
+  return new RegExp(`/(?:dp|gp/product)/${trigger.asin}`, 'i').test(page.url()) ? 'product' : 'elsewhere';
+}
+
+// Motivo leggibile di un errore di Playwright (prima riga, o l'elemento che copre il clic).
+function playwrightReason(error) {
+  const text = String(error?.message || error || '');
+  const covering = text.match(/(<[a-z][^>]{0,140}>)[^\n]*intercepts pointer events/i);
+  if (covering) return `il clic è coperto da ${covering[1]}`;
+  if (/element is not visible/i.test(text)) return 'elemento non visibile';
+  if (/element is not stable/i.test(text)) return 'elemento in movimento';
+  if (/element is not enabled|element is disabled/i.test(text)) return 'elemento disattivato';
+  if (/outside of the viewport/i.test(text)) return 'elemento fuori dallo schermo';
+  return text.split('\n')[0].replace(/^[\w.]+:\s*/, '').trim().slice(0, 160);
+}
+
+// Riquadro d'acquisto in data/debug per capire perché "Iscriviti e risparmia" non è riuscito: senza script,
+// indirizzo di consegna, nome dell'account e valori dei campi nascosti (token di sessione).
+async function saveBuyBoxHtml(page, trigger) {
+  try {
+    let html = await page.evaluate(() => {
+      const box = document.querySelector('#desktop_buybox') || document.querySelector('#buybox') || document.querySelector('#rightCol');
+      if (!box) return '';
+      const clone = box.cloneNode(true);
+      clone.querySelectorAll('script, style, noscript, svg, iframe, [id*="contextualingress" i], [id*="glow-ingress" i], [id*="location" i]').forEach((el) => el.remove());
+      clone.querySelectorAll('input[type="hidden"]').forEach((el) => el.setAttribute('value', ''));
+      const panel = document.querySelector('#all-offers-display, #aod-container');
+      return `<!-- ${location.pathname} · pannello "Tutte le offerte": ${panel ? 'presente' : 'assente'} -->\n${clone.outerHTML}`;
+    });
+    if (!html) return null;
+    const name = String(trigger.accountName || '').trim();
+    if (name.length >= 3) html = html.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[nome]');
+    const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
+    await mkdir(dir, { recursive: true });
+    const file = `sns-${String(trigger.asin).replace(/[^A-Za-z0-9]/g, '')}-${Date.now()}.html`;
+    await writeFile(path.join(dir, file), html, 'utf8');
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+// Un tentativo di "Iscriviti e risparmia" sulla pagina aperta. Restituisce 'used' (al checkout con
+// l'abbonamento) oppure lancia un errore; state.step dice dove si è fermato, state.submitted se il clic
+// su "Iscriviti ora" è partito.
+async function subscribeAttempt(page, trigger, offer, { snsCents, oneTimeCents, plainUrl, state }) {
+  if (plainUrl) {
+    state.step = 'riapertura della pagina prodotto senza il pannello offerte';
+    await gotoAmazon(page, plainUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.waitForSelector('#sns-base-price, [id*="snsaccordion" i], #buyBoxAccordion', { timeout: 15000 }).catch(() => {});
+  }
+  // Pannello "Tutte le offerte" (aperto da ?aod=1): copre il riquadro d'acquisto.
+  const close = page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').filter({ visible: true }).first();
+  if (await close.count().catch(() => 0)) {
+    await close.click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(500);
+  }
+  await page.keyboard.press('Escape').catch(() => {});
+
+  state.step = 'ricerca della riga "Iscriviti e risparmia"';
+  let row = await markSubscribeRow(page);
+  if (!row) throw new Error('riga non trovata nel riquadro d\'acquisto');
+  if (!row.active) {
+    state.step = `selezione della riga ${row.id}`;
+    state.retry = true;
+    await clickSubscribeRow(page);
+    row = await waitForSubscribeRow(page, 8000);
+    if (!row?.active) throw new Error('dopo il clic la riga non risulta selezionata');
+    state.retry = false;
+  }
+
+  // Il contenuto della riga (frequenza, pulsante) può arrivare qualche secondo dopo la selezione.
+  const waitForSubmit = async () => {
+    let found = await markSubscribeSubmit(page);
+    for (let wait = 0; !found && wait < 15; wait += 1) {
+      await page.waitForTimeout(400);
+      found = await markSubscribeSubmit(page);
+    }
+    if (!found) throw new Error('pulsante per confermare l\'iscrizione non trovato');
+    return found;
+  };
+  state.step = 'pulsante "Iscriviti ora"';
+  await waitForSubmit();
+  state.step = 'scelta della frequenza';
+  const frequency = await chooseSubscribeFrequency(page);
+  if (!SIX_MONTHS.test(frequency)) logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: frequenza di 6 mesi non confermata${frequency ? ` (scelta: ${frequency})` : ''}, controlla l'abbonamento.`);
+  // Dopo la scelta della frequenza Amazon può ridisegnare la riga: il pulsante si cerca di nuovo.
+  state.step = 'pulsante "Iscriviti ora"';
+  const label = await waitForSubmit();
+
+  logActivity('info', `Ordine di ${trigger.asin}: "Iscriviti e risparmia" a ${formatMarketplacePrice(snsCents, trigger.currency)} invece di ${formatMarketplacePrice(oneTimeCents, trigger.currency)}, frequenza ${frequency || 'non letta'} (pulsante "${label}").`);
+  state.step = `clic su "${label}"`;
+  state.submitted = true;
+  await page.locator(`[${SNS_SUBMIT_ATTR}]`).first().click({ timeout: 10000 });
+  state.step = 'apertura del checkout';
+  const outcome = await waitForSubscribeCheckout(page, trigger, 45000);
+  if (outcome === 'elsewhere') {
+    const stop = new Error(`Dopo "${label}" Amazon ha aperto una pagina inattesa (${new URL(page.url()).pathname}); nessun ordine inviato per evitare un doppio acquisto: controlla "Iscriviti e risparmia" e "I miei ordini" su Amazon.`);
+    stop.snsStop = true;
+    throw stop;
+  }
+  if (outcome === 'turbo') throw new Error('Amazon ha aperto il checkout rapido sovrapposto, non gestito');
+  if (outcome !== 'checkout') throw new Error('il checkout non si è aperto');
+  offer.cents = snsCents;
+  offer.effectiveCents = snsCents;
+  trigger.offerCents = snsCents;
+  return 'used';
+}
 
 // Prova "Iscriviti e risparmia" sulla pagina prodotto. Esito: 'used' (al checkout con l'abbonamento),
-// 'skipped' (non disponibile o non conveniente, pagina intatta), 'fallback' (interazione iniziata ma non riuscita).
-async function trySubscribeAndSave(page, trigger, offer) {
+// 'skipped' (non disponibile o non conveniente, pagina intatta), 'fallback' (interazione iniziata ma non riuscita:
+// motivo nel registro, schermata e riquadro d'acquisto salvati).
+async function trySubscribeAndSave(page, trigger, offer, offersUrl) {
   const priceNode = page.locator([
     '#sns-base-price .a-offscreen', '#snsAccordionRowMiddle .a-price:not(.a-text-price) .a-offscreen',
     '[id*="snsAccordionRow"] .a-price:not(.a-text-price) .a-offscreen', '[id*="sns" i][id*="price" i] .a-offscreen',
@@ -874,52 +1143,27 @@ async function trySubscribeAndSave(page, trigger, offer) {
     if (snsCents !== null && offer.couponCents) logActivity('info', `Iscriviti e risparmia (${formatMarketplacePrice(snsCents, trigger.currency)}) non conviene: l'acquisto singolo con coupon costa ${formatMarketplacePrice(oneTimeCents, trigger.currency)}.`);
     return 'skipped';
   }
-  try {
-    await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
-    await page.keyboard.press('Escape').catch(() => {});
-    // Seleziona la riga "Iscriviti e risparmia".
-    const row = page.locator('#snsAccordionRowMiddle, [id*="snsAccordionRow"] .a-accordion-row, [id*="snsAccordionRow"]').first();
-    const label = page.locator('label, span, a, h5').filter({ hasText: SNS_LABEL }).first();
-    await ((await row.count().catch(() => 0)) ? row : label).click({ timeout: 5000 });
-    await page.waitForTimeout(800);
-    // Frequenza: 6 mesi (o la più lunga disponibile).
-    let frequencyText = '';
-    const select = page.locator('select[name*="requency" i], select[id*="rcxsubsOption" i], select[id*="frequency" i], select[name*="subscription" i]').first();
-    if (await select.count().catch(() => 0)) {
-      const options = await select.locator('option').evaluateAll((items) => items.map((option) => ({ value: option.value, text: option.textContent || '' })));
-      const pick = options.find((option) => /6/.test(option.text) && SIX_MONTHS.test(option.text.trim())) || options[options.length - 1];
-      if (pick) await select.selectOption(pick.value).catch(() => {});
-      frequencyText = await select.evaluate((element) => element.options[element.selectedIndex]?.textContent || '').catch(() => '');
-    } else {
-      // Menu a tendina Amazon (non <select>): apre e sceglie "6 mesi".
-      const dropdown = page.locator('[id*="rcxsubsOption" i] .a-dropdown-prompt, [id*="frequency" i] .a-dropdown-prompt').first();
-      if (await dropdown.count().catch(() => 0)) {
-        await dropdown.click().catch(() => {});
-        await page.locator('.a-popover a, .a-dropdown-item a, li a').filter({ hasText: SIX_MONTHS }).first().click({ timeout: 3000 }).catch(() => {});
-      }
+
+  // Se il clic sulla riga non riesce con il pannello offerte aperto, si riprova una volta sulla pagina prodotto semplice.
+  const plainUrl = offersUrl.replace(/([?&])aod=1(?:&|$)/, '$1').replace(/[?&]$/, '');
+  const reasons = [];
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const state = { step: '', submitted: false, retry: false };
+    try {
+      return await subscribeAttempt(page, trigger, offer, { snsCents, oneTimeCents, plainUrl: attempt === 2 ? plainUrl : '', state });
+    } catch (error) {
+      if (error.snsStop) throw error;
+      reasons.push(`${attempt === 2 ? '2° tentativo, ' : ''}${state.step}: ${playwrightReason(error)}`);
+      if (!state.retry || state.submitted || attempt === 2) break;
+      logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: ${playwrightReason(error)}; riprovo sulla pagina prodotto senza il pannello "Tutte le offerte".`);
     }
-    const chosen = normalizeText(frequencyText || await page.locator('[id*="rcxsubsOption" i], [id*="frequency" i]').first().innerText({ timeout: 1000 }).catch(() => ''));
-    if (!/6/.test(chosen)) logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: frequenza di 6 mesi non confermata, controlla l'abbonamento.`);
-    const submit = page.locator('#rcx-subscribe-submit-button-announce, #rcx-subscribe-submit-button input, input[name*="subscribe" i], button, input[type="submit"]').filter({ hasText: SNS_SUBMIT }).first();
-    const submitByRole = page.getByRole('button', { name: SNS_SUBMIT }).first();
-    const target = (await submitByRole.count().catch(() => 0)) ? submitByRole : submit;
-    if (!(await target.count().catch(() => 0))) return 'fallback';
-    logActivity('info', `Ordine di ${trigger.asin}: "Iscriviti e risparmia" a ${formatMarketplacePrice(snsCents, trigger.currency)} invece di ${formatMarketplacePrice(oneTimeCents, trigger.currency)}, frequenza 6 mesi.`);
-    await target.click({ timeout: 10000 });
-    const deadline = Date.now() + 25000;
-    while (Date.now() < deadline) {
-      if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) break;
-      if (/\/(?:checkout|gp\/buy)\//i.test(page.url())) break;
-      await page.waitForTimeout(400);
-    }
-    if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) && !/\/(?:checkout|gp\/buy)\//i.test(page.url())) return 'fallback';
-    offer.cents = snsCents;
-    offer.effectiveCents = snsCents;
-    trigger.offerCents = snsCents;
-    return 'used';
-  } catch {
-    return 'fallback';
   }
+  await page.locator(`[${SNS_ROW_ATTR}]`).first().scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+  const image = await saveDebugScreenshot(page, `sns-${trigger.notificationId}`, { fullPage: false });
+  const html = await saveBuyBoxHtml(page, trigger);
+  trigger.snsFailure = { image, html };
+  logActivity('warning', `Iscriviti e risparmia per ${trigger.asin} non riuscito (${reasons.join('; ')}): procedo con l'acquisto singolo a ${formatMarketplacePrice(oneTimeCents, trigger.currency)}.${html ? ` Riquadro d'acquisto salvato in data/debug/${html}.` : ''}`);
+  return 'fallback';
 }
 
 // Dopo l'ordine: annulla l'abbonamento "Iscriviti e risparmia" appena creato. Restituisce true se annullato.
@@ -1376,10 +1620,14 @@ const server = http.createServer(async (request, response) => {
   const debugMatch = request.method === 'GET' && url.pathname.match(/^\/debug\/([^/]+)$/);
   if (debugMatch) {
     const name = decodeURIComponent(debugMatch[1]);
-    if (!DEBUG_FILE.test(name)) return sendJson(response, 400, { error: 'Nome file non valido.' });
+    const isHtml = DEBUG_HTML_FILE.test(name);
+    if (!isHtml && !DEBUG_FILE.test(name)) return sendJson(response, 400, { error: 'Nome file non valido.' });
     try {
       const content = await readFile(path.join(settings.dataDir, DEBUG_DIR_NAME, name));
-      response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+      // Il riquadro d'acquisto salvato si scarica come file (non viene aperto nel pannello).
+      response.writeHead(200, isHtml
+        ? { 'content-type': 'text/html; charset=utf-8', 'content-disposition': `attachment; filename="${name}"`, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' }
+        : { 'content-type': 'image/png', 'cache-control': 'no-store' });
       response.end(content);
     } catch {
       sendJson(response, 404, { error: 'Schermata non disponibile.' });
@@ -1447,7 +1695,7 @@ const server = http.createServer(async (request, response) => {
       if (outcome) logActivity(outcome[0], outcome[1]);
       console.log(`[${trigger.notificationId}] ${result.status}`);
     } catch (error) {
-      journal[trigger.notificationId] = { ...journal[trigger.notificationId], status: 'stopped', error: error.message, debugImage: error.debugImage || null, productTitle: trigger.productTitle || '', ...(trigger.offerCents ? { offerCents: trigger.offerCents } : {}), finishedAt: new Date().toISOString() };
+      journal[trigger.notificationId] = { ...journal[trigger.notificationId], status: 'stopped', error: error.message, debugImage: error.debugImage || null, ...(error.debugHtml ? { debugHtml: error.debugHtml } : {}), productTitle: trigger.productTitle || '', ...(trigger.offerCents ? { offerCents: trigger.offerCents } : {}), finishedAt: new Date().toISOString() };
       logActivity('warning', `Avviso ${trigger.asin} su ${market} non acquistato: ${error.message}`);
       console.error(`[${trigger.notificationId}] Fermato: ${error.message}`);
     }
