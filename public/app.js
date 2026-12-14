@@ -279,6 +279,13 @@ function renderEvents(events) {
       shot.rel = 'noopener';
       links.append(shot);
     }
+    if (event.debugHtml) {
+      // Riquadro d'acquisto salvato quando "Iscriviti e risparmia" non riesce (senza nome, indirizzo e token).
+      const saved = element('a', 'event-link', it ? 'Scarica riquadro d’acquisto ↓' : 'Download buy box ↓');
+      saved.href = `/debug/${encodeURIComponent(event.debugHtml)}`;
+      saved.setAttribute('download', event.debugHtml);
+      links.append(saved);
+    }
     if (event.asin && event.marketplaceHost) {
       const link = element('a', 'event-link', it ? 'Apri su Amazon ↗' : 'Open on Amazon ↗');
       link.href = `https://${event.marketplaceHost}/dp/${event.asin}`;
