@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101a27">
+  <title>Keepa Buyer — Video dell'acquisto</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap">
+  <style>
+    :root{--ink:#18222f;--muted:#7b8795;--line:#e3e9ec;--paper:#f6f8f9;--card:#fff;--navy:#101a27;--green:#238666;--green-soft:#e5f4ec;--amber:#8a6a12;--amber-soft:#fbf3dc;--red:#a2592b;--red-soft:#fbeee5;--blue:#2f6e9f;--blue-soft:#e8f1f9}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 'DM Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+    a{color:var(--green)}
+    .wrap{max-width:1400px;margin:0 auto;padding:20px 24px 32px}
+    .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+    .back{display:inline-flex;align-items:center;gap:6px;color:#476456;text-decoration:none;font-weight:600;font-size:13px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+    .back:hover{background:#eef6f1}
+    .brand{font:700 13px Manrope,sans-serif;color:#5d6b76;letter-spacing:-.01em}
+    h1{font:800 22px/1.25 Manrope,sans-serif;letter-spacing:-.03em;margin:0 0 8px;overflow-wrap:anywhere}
+    .meta{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--muted);font-size:12px;margin-bottom:6px}
+    .badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:#eef2f4;color:#55636e}
+    .badge.ordered,.badge.payment_declined{background:var(--green);color:#fff}
+    .badge.stopped{background:var(--red-soft);color:var(--red)}
+    .badge.order_unconfirmed{background:var(--amber-soft);color:var(--amber)}
+    .badge.dry_run{background:var(--blue-soft);color:var(--blue)}
+    .reason{margin:8px 0 0;padding:8px 11px;border-radius:8px;background:var(--red-soft);color:#7d4520;font-size:12px;overflow-wrap:anywhere}
+    .layout{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;margin-top:16px;align-items:start}
+    .player{background:var(--navy);border-radius:12px;padding:10px;box-shadow:0 10px 30px rgba(21,37,53,.08)}
+    video{display:block;width:100%;max-height:calc(100vh - 230px);background:#0b131d;border-radius:8px}
+    video::cue{font:500 15px/1.35 'DM Sans',system-ui,sans-serif;background:rgba(9,17,26,.82);color:#fff}
+    .controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 2px 2px;color:#c3ced8;font-size:12px}
+    .controls .group{display:flex;gap:4px;align-items:center}
+    .controls .spacer{flex:1}
+    button.chip,a.chip{height:30px;padding:0 11px;border-radius:7px;border:1px solid #2a3a4b;background:#172432;color:#d9e2ea;font:600 12px 'DM Sans',sans-serif;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+    button.chip:hover,a.chip:hover{background:#1f3042}
+    button.chip[aria-pressed="true"]{background:#2f9b6f;border-color:#2f9b6f;color:#fff}
+    .steps{background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;max-height:calc(100vh - 150px);min-height:260px}
+    .steps h2{font:700 15px Manrope,sans-serif;margin:0;padding:14px 16px 10px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+    .steps h2 small{font:500 11px 'DM Sans',sans-serif;color:var(--muted)}
+    .step-list{list-style:none;margin:0;padding:6px;overflow:auto;flex:1;position:relative}
+    .step-list li{display:grid;grid-template-columns:44px 1fr;gap:8px;padding:8px 9px;border-radius:8px;cursor:pointer;border:1px solid transparent}
+    .step-list li:hover{background:#f3f7f5}
+    .step-list li.active{background:var(--green-soft);border-color:#c5e6d4}
+    .step-list li.log{padding-top:4px;padding-bottom:4px}
+    .step-list time{font:600 11px/1.9 'DM Sans',sans-serif;color:#8a969f;font-variant-numeric:tabular-nums}
+    .step-text{font-size:13px;font-weight:600;color:#2a3946;overflow-wrap:anywhere}
+    .step-page{display:block;font-size:11px;font-weight:500;color:#8a969f;margin-top:2px;overflow-wrap:anywhere}
+    .log .step-text{font-size:12px;font-weight:500;color:#5f6e79}
+    .log.warning .step-text{color:#946229}.log.error .step-text{color:#b5483d}.log.success .step-text{color:#23795a}
+    .note{margin-top:14px;padding:10px 12px;border:1px solid #f0e6da;border-radius:9px;background:#fdf9f4;color:#8b6b4b;font-size:12px;line-height:1.55}
+    .empty{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:40px 20px;text-align:center;color:var(--muted)}
+    .empty strong{display:block;color:#3a4955;font:700 16px Manrope,sans-serif;margin-bottom:6px}
+    .hidden{display:none!important}
+    @media(max-width:980px){.layout{grid-template-columns:1fr}.steps{max-height:none}.step-list{max-height:420px}video{max-height:none}}
+    @media(max-width:560px){.wrap{padding:14px 16px 24px}h1{font-size:18px}.controls .spacer{display:none}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <a class="back" href="/" id="backLink">← Pannello</a>
+      <span class="brand" id="brandLabel">Keepa Buyer · video dell'acquisto</span>
+    </div>
+    <h1 id="title">…</h1>
+    <div class="meta" id="meta"></div>
+    <div class="reason hidden" id="reason"></div>
+
+    <div class="empty hidden" id="empty"><strong id="emptyTitle"></strong><span id="emptyText"></span></div>
+
+    <div class="layout hidden" id="layout">
+      <div>
+        <div class="player">
+          <video id="video" controls preload="metadata" playsinline muted>
+            <track id="track" kind="captions" srclang="it" label="Passaggi" default>
+          </video>
+          <div class="controls">
+            <div class="group" id="speeds" role="group" aria-label="Velocità">
+              <span id="speedLabel">Velocità</span>
+              <button class="chip" type="button" data-rate="1" aria-pressed="true">1×</button>
+              <button class="chip" type="button" data-rate="2" aria-pressed="false">2×</button>
+              <button class="chip" type="button" data-rate="4" aria-pressed="false">4×</button>
+            </div>
+            <button class="chip" type="button" id="captionsToggle" aria-pressed="true">Sottotitoli</button>
+            <span class="spacer"></span>
+            <a class="chip" id="downloadVideo" download>Scarica video ↓</a>
+            <a class="chip" id="downloadCaptions" download>Sottotitoli ↓</a>
+          </div>
+        </div>
+        <div class="note" id="privacyNote">Il video mostra le pagine Amazon come le ha viste il bot: possono comparire indirizzo di consegna, metodo di pagamento e totali. Copri questi dati prima di condividerlo.</div>
+      </div>
+      <aside class="steps">
+        <h2><span id="stepsTitle">Passaggi</span><small id="stepsHint">clic per saltare al punto</small></h2>
+        <ol class="step-list" id="stepList"></ol>
+      </aside>
+    </div>
+  </div>
+  <script>
+    (() => {
+      let lang = 'it';
+      try { lang = localStorage.getItem('keepa-buyer-language') === 'en' ? 'en' : 'it'; } catch {}
+      const T = {
+        it: {
+          brand: 'Keepa Buyer · video dell\'acquisto', back: '← Pannello', speed: 'Velocità', captions: 'Sottotitoli',
+          downloadVideo: 'Scarica video ↓', downloadCaptions: 'Sottotitoli ↓', steps: 'Passaggi', hint: 'clic per saltare al punto',
+          privacy: 'Il video mostra le pagine Amazon come le ha viste il bot: possono comparire indirizzo di consegna, metodo di pagamento e totali. Copri questi dati prima di condividerlo.',
+          missingId: 'Nessun avviso indicato', missingIdText: 'Apri il video dal pannello, con "Guarda il video" sotto l\'avviso.',
+          notFound: 'Avviso non trovato', notFoundText: 'Potrebbe essere stato rimosso dal registro.',
+          pending: 'Video in preparazione…', pendingText: 'Il bot sta montando il video dopo l\'acquisto: questa pagina si aggiorna da sola.',
+          noVideo: 'Nessun video per questo avviso', noVideoText: 'I video si registrano dagli acquisti successivi all\'attivazione ("Registra un video di ogni acquisto" nel pannello); restano gli ultimi 10.',
+          arrived: 'Avviso arrivato', started: 'acquisto iniziato dopo', duration: 'durata', product: 'Prodotto',
+          status: { queued: 'In coda', processing: 'In elaborazione', dry_run: 'Prova', ordered: 'Ordinato', payment_declined: 'Ordine creato · da pagare', order_unconfirmed: 'Ordine inviato · da verificare', stopped: 'Fermato' },
+          videoError: 'Il video non si apre in questo browser. Scaricalo e aprilo con VLC o con Chrome.'
+        },
+        en: {
+          brand: 'Keepa Buyer · purchase video', back: '← Dashboard', speed: 'Speed', captions: 'Captions',
+          downloadVideo: 'Download video ↓', downloadCaptions: 'Captions ↓', steps: 'Steps', hint: 'click to jump there',
+          privacy: 'The video shows the Amazon pages as the bot saw them: delivery address, payment method and totals may appear. Cover them before sharing it.',
+          missingId: 'No alert selected', missingIdText: 'Open the video from the dashboard with "Watch the video" under the alert.',
+          notFound: 'Alert not found', notFoundText: 'It may have been removed from the log.',
+          pending: 'Preparing the video…', pendingText: 'The bot is assembling the video after the purchase: this page refreshes by itself.',
+          noVideo: 'No video for this alert', noVideoText: 'Videos are recorded for purchases after the option is enabled ("Record a video of every purchase" in the dashboard); the last 10 are kept.',
+          arrived: 'Alert received', started: 'purchase started after', duration: 'duration', product: 'Product',
+          status: { queued: 'Queued', processing: 'Processing', dry_run: 'Test', ordered: 'Ordered', payment_declined: 'Order created · to be paid', order_unconfirmed: 'Order sent · to verify', stopped: 'Stopped' },
+          videoError: 'This browser cannot open the video. Download it and open it with VLC or Chrome.'
+        }
+      }[lang];
+      const $ = (selector) => document.querySelector(selector);
+      document.documentElement.lang = lang;
+      $('#brandLabel').textContent = T.brand;
+      $('#backLink').textContent = T.back;
+      $('#speedLabel').textContent = T.speed;
+      $('#captionsToggle').textContent = T.captions;
+      $('#downloadVideo').textContent = T.downloadVideo;
+      $('#downloadCaptions').textContent = T.downloadCaptions;
+      $('#stepsTitle').textContent = T.steps;
+      $('#stepsHint').textContent = T.hint;
+      $('#privacyNote').textContent = T.privacy;
+
+      const video = $('#video');
+      const trackElement = $('#track');
+      const list = $('#stepList');
+      const id = new URLSearchParams(location.search).get('id') || '';
+      const clock = (seconds) => {
+        const value = Math.max(0, Math.floor(seconds));
+        return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
+      };
+      const showEmpty = (title, text) => {
+        $('#empty').classList.remove('hidden');
+        $('#emptyTitle').textContent = title;
+        $('#emptyText').textContent = text;
+      };
+
+      function renderHeader(event) {
+        $('#title').textContent = event.productTitle || event.asin || T.product;
+        document.title = `${event.asin || 'Keepa Buyer'} — ${T.brand}`;
+        const meta = $('#meta');
+        meta.replaceChildren();
+        const badge = document.createElement('span');
+        badge.className = `badge ${event.status || ''}`;
+        badge.textContent = T.status[event.status] || event.status || '';
+        meta.append(badge);
+        const locale = lang === 'it' ? 'it-IT' : 'en-GB';
+        const time = (iso) => new Date(iso).toLocaleString(locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const parts = [String(event.marketplaceHost || '').replace(/^www\./, ''), event.asin];
+        if (event.createdAt) {
+          let text = `${T.arrived} ${time(event.createdAt)}`;
+          if (event.startedAt) text += ` · ${T.started} ${Math.max(0, Math.round((Date.parse(event.startedAt) - Date.parse(event.createdAt)) / 1000))} s`;
+          parts.push(text);
+        }
+        if (event.startedAt && event.finishedAt) parts.push(`${T.duration} ${clock((Date.parse(event.finishedAt) - Date.parse(event.startedAt)) / 1000)}`);
+        for (const part of parts.filter(Boolean)) {
+          const span = document.createElement('span');
+          span.textContent = part;
+          meta.append(span);
+        }
+        $('#reason').classList.toggle('hidden', !event.error);
+        $('#reason').textContent = event.error || '';
+      }
+
+      // Una riga per passaggio (le pagine aperte durante il passaggio sotto il titolo) e una per messaggio del registro.
+      function buildList() {
+        const isLog = (cue) => cue.id.startsWith('registro-');
+        const cues = [...(trackElement.track.cues || [])].sort((a, b) => a.startTime - b.startTime || isLog(a) - isLog(b));
+        const entries = [];
+        let step = null;
+        for (const cue of cues) {
+          const [first, ...pages] = cue.text.split('\n');
+          if (!isLog(cue) && step && step.title === first) {
+            step.cues.push(cue);
+            for (const page of pages) if (!step.pages.includes(page)) step.pages.push(page);
+            continue;
+          }
+          const entry = { title: first, pages: [...pages], cues: [cue], log: isLog(cue) };
+          if (!entry.log) step = entry;
+          entries.push(entry);
+        }
+        list.replaceChildren(...entries.map((entry) => {
+          const item = document.createElement('li');
+          const icon = entry.title.trim().charAt(0);
+          item.className = entry.log ? `log ${{ '✓': 'success', '⚠': 'warning', '✕': 'error' }[icon] || ''}` : 'step';
+          const at = document.createElement('time');
+          at.textContent = clock(entry.cues[0].startTime);
+          const body = document.createElement('div');
+          const main = document.createElement('div');
+          main.className = 'step-text';
+          main.textContent = entry.title.replace(/^▶\s*/, '');
+          body.append(main);
+          if (entry.pages.length) {
+            const page = document.createElement('span');
+            page.className = 'step-page';
+            page.textContent = entry.pages.join('  →  ');
+            body.append(page);
+          }
+          item.append(at, body);
+          item.addEventListener('click', () => {
+            video.currentTime = entry.cues[0].startTime + 0.05;
+            video.play().catch(() => {});
+          });
+          item.cues = entry.cues;
+          return item;
+        }));
+      }
+
+      function highlight() {
+        const active = new Set([...(trackElement.track.activeCues || [])]);
+        let current = null;
+        for (const item of list.children) {
+          const on = item.cues.some((cue) => active.has(cue));
+          item.classList.toggle('active', on);
+          if (on && !item.classList.contains('log')) current = item;
+        }
+        // Solo l'elenco scorre fino al passaggio in corso, non la pagina.
+        if (current) {
+          const top = current.offsetTop;
+          if (top < list.scrollTop || top + current.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - 40);
+        }
+      }
+
+      function startPlayer(event) {
+        const videoUrl = `/debug/${encodeURIComponent(event.video)}`;
+        const captionsName = event.video.replace(/\.webm$/, '.vtt');
+        const captionsUrl = `/debug/${encodeURIComponent(captionsName)}`;
+        $('#layout').classList.remove('hidden');
+        trackElement.src = captionsUrl;
+        video.src = videoUrl;
+        $('#downloadVideo').href = videoUrl;
+        $('#downloadVideo').setAttribute('download', event.video);
+        $('#downloadCaptions').href = captionsUrl;
+        $('#downloadCaptions').setAttribute('download', captionsName);
+        trackElement.track.mode = 'showing';
+        trackElement.addEventListener('load', buildList);
+        trackElement.track.addEventListener('cuechange', highlight);
+        video.addEventListener('error', () => showEmpty(T.noVideo, T.videoError));
+        for (const button of document.querySelectorAll('#speeds button')) {
+          button.addEventListener('click', () => {
+            video.playbackRate = Number(button.dataset.rate);
+            for (const other of document.querySelectorAll('#speeds button')) other.setAttribute('aria-pressed', String(other === button));
+          });
+        }
+        // Le velocità scelte dal menu del lettore restano allineate ai pulsanti.
+        video.addEventListener('ratechange', () => {
+          for (const button of document.querySelectorAll('#speeds button')) button.setAttribute('aria-pressed', String(Number(button.dataset.rate) === video.playbackRate));
+        });
+        $('#captionsToggle').addEventListener('click', () => {
+          const on = trackElement.track.mode !== 'showing';
+          // "hidden" continua a evidenziare il passaggio in corso nell'elenco.
+          trackElement.track.mode = on ? 'showing' : 'hidden';
+          $('#captionsToggle').setAttribute('aria-pressed', String(on));
+        });
+      }
+
+      async function load() {
+        if (!id) return showEmpty(T.missingId, T.missingIdText);
+        let event;
+        try {
+          const response = await fetch(`/events/${encodeURIComponent(id)}`, { cache: 'no-store' });
+          if (response.status === 404) return showEmpty(T.notFound, T.notFoundText);
+          event = await response.json();
+        } catch {
+          setTimeout(load, 4000);
+          return;
+        }
+        renderHeader(event);
+        if (event.video) {
+          $('#empty').classList.add('hidden');
+          return startPlayer(event);
+        }
+        if (event.videoPending || ['queued', 'processing'].includes(event.status)) {
+          showEmpty(T.pending, T.pendingText);
+          setTimeout(load, 3000);
+          return;
+        }
+        showEmpty(T.noVideo, T.noVideoText);
+      }
+      load();
+    })();
+  </script>
+</body>
+</html>

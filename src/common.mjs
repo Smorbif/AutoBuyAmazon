@@ -104,6 +104,8 @@ export function reloadSettings() {
     // Coupon della pagina prodotto: attivati e considerati nel confronto con il prezzo dell'avviso.
     applyCoupons: !/^false$/i.test(process.env.APPLY_COUPONS || 'true'),
     subscribeCancel: /^true$/i.test(process.env.SUBSCRIBE_CANCEL || 'false'),
+    // Video di ogni giro d'acquisto (una foto della scheda al secondo, montate dopo l'acquisto), dal pannello.
+    recordVideo: !/^false$/i.test(process.env.RECORD_VIDEO || 'true'),
     // Tag affiliato Amazon (programma Associates), vuoto = disattivato. Formato:
     // AMAZON_AFFILIATE_TAGS="amazon.it=mio-21,amazon.de=mio0b-21" oppure "*=mio-21" per tutti i marketplace.
     affiliateTags: parseAffiliateTags(process.env.AMAZON_AFFILIATE_TAGS || ''),
