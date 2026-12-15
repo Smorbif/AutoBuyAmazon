@@ -479,22 +479,71 @@ async function saveDebugScreenshot(page, notificationId, { fullPage = true } = {
     await mkdir(dir, { recursive: true });
     const name = `${String(notificationId).replace(/[^A-Za-z0-9._-]/g, '_')}.png`;
     await page.screenshot({ path: path.join(dir, name), fullPage, timeout: 15000 });
-    // Tiene solo le 30 schermate più recenti.
-    const files = await Promise.all((await readdir(dir)).filter((file) => DEBUG_FILE.test(file))
-      .map(async (file) => ({ file, time: (await stat(path.join(dir, file))).mtimeMs })));
-    for (const { file } of files.sort((a, b) => b.time - a.time).slice(30)) await unlink(path.join(dir, file)).catch(() => {});
+    // Cancellata dopo DEBUG_KEEP_DAYS giorni da cleanupDebugFiles.
     return name;
   } catch {
     return null;
   }
 }
 
-// Video del giro d'acquisto (src/run-video.mjs): foto della scheda durante l'acquisto, montate dopo in un .webm
-// con i passaggi del bot come sottotitoli. Si guarda dal pannello ("Guarda il video"); restano gli ultimi 10.
-const KEEP_VIDEOS = 10;
-let videoQueue = Promise.resolve();
 const debugDir = () => path.join(settings.dataDir, DEBUG_DIR_NAME);
 const debugFileId = (id) => String(id).replace(/[^A-Za-z0-9._-]/g, '_');
+
+// Video, schermate e pagine salvate per il debug si cancellano 20 giorni dopo l'acquisto (o dopo il giro, se il
+// bot si è fermato), così sulla VPS non si accumulano. Per sicurezza, se in quei giorni superano 2 GB in tutto
+// (es. moltissimi avvisi), si cancellano prima i più vecchi.
+const DEBUG_KEEP_DAYS = 20;
+const DEBUG_MAX_BYTES = 2 * 1024 ** 3;
+const OFFER_DEBUG_FILE = /^offer-debug-[A-Za-z0-9]{1,20}\.(?:png|html)$/;
+let debugCleanup = Promise.resolve();
+
+function cleanupDebugFiles() {
+  debugCleanup = debugCleanup.then(async () => {
+    const files = [];
+    const collect = async (dir, wanted) => {
+      for (const name of await readdir(dir).catch(() => [])) {
+        if (!wanted(name)) continue;
+        const info = await stat(path.join(dir, name)).catch(() => null);
+        if (info?.isFile()) files.push({ file: path.join(dir, name), name, time: info.mtimeMs, size: info.size });
+      }
+    };
+    await collect(debugDir(), (name) => DEBUG_FILE.test(name) || DEBUG_HTML_FILE.test(name) || VIDEO_FILE.test(name));
+    await collect(settings.dataDir, (name) => OFFER_DEBUG_FILE.test(name));
+    const oldest = Date.now() - DEBUG_KEEP_DAYS * 24 * 60 * 60 * 1000;
+    let total = 0;
+    let expired = 0;
+    let overLimit = 0;
+    // Dal più recente al più vecchio: si tiene ciò che ha meno di 20 giorni finché si resta sotto i 2 GB.
+    for (const entry of files.sort((a, b) => b.time - a.time)) {
+      total += entry.size;
+      if (entry.time >= oldest && total <= DEBUG_MAX_BYTES) continue;
+      if (!(await unlink(entry.file).then(() => true, () => false))) continue;
+      if (entry.time >= oldest) overLimit += 1;
+      else expired += 1;
+      // Sottotitoli insieme al loro video.
+      if (entry.name.endsWith('.webm')) await unlink(entry.file.replace(/\.webm$/, '.vtt')).catch(() => {});
+    }
+    // Il pannello non mostra più "Guarda il video", "Vedi schermata" o "Scarica riquadro d'acquisto" per i file cancellati.
+    let changed = false;
+    for (const event of Object.values(journal)) {
+      if (!event || typeof event !== 'object') continue;
+      for (const key of ['video', 'debugImage', 'debugHtml']) {
+        if (event[key] && !existsSync(path.join(debugDir(), String(event[key])))) {
+          delete event[key];
+          changed = true;
+        }
+      }
+    }
+    if (changed) await saveJournal().catch(() => {});
+    if (expired) console.log(`Pulizia: cancellati ${expired} file di debug (video, schermate, pagine salvate) più vecchi di ${DEBUG_KEEP_DAYS} giorni.`);
+    if (overLimit) logActivity('warning', `Video e schermate di debug oltre ${DEBUG_MAX_BYTES / 1024 ** 3} GB: cancellati i ${overLimit} file più vecchi prima dei ${DEBUG_KEEP_DAYS} giorni.`);
+  }).catch(() => {});
+  return debugCleanup;
+}
+
+// Video del giro d'acquisto (src/run-video.mjs): foto della scheda durante l'acquisto, montate dopo in un .webm
+// con i passaggi del bot come sottotitoli. Si guarda dal pannello ("Guarda il video"); cancellato dopo 20 giorni.
+let videoQueue = Promise.resolve();
 
 async function startTriggerVideo(page, trigger) {
   if (!settings.recordVideo) return null;
@@ -531,23 +580,10 @@ function queueTriggerVideo(trigger, recorded) {
       delete journal[id].videoPending;
       if (made) journal[id].video = `${name}.webm`;
     }
-    await pruneVideos();
     await saveJournal().catch(() => {});
+    // Controllo del limite di spazio anche subito dopo ogni nuovo video.
+    await cleanupDebugFiles();
   }).catch(() => {});
-}
-
-// Tiene solo gli ultimi video e toglie dal pannello i collegamenti a quelli eliminati.
-async function pruneVideos() {
-  try {
-    const dir = debugDir();
-    const videos = await Promise.all((await readdir(dir)).filter((file) => VIDEO_FILE.test(file) && file.endsWith('.webm'))
-      .map(async (file) => ({ file, time: (await stat(path.join(dir, file))).mtimeMs })));
-    for (const { file } of videos.sort((a, b) => b.time - a.time).slice(KEEP_VIDEOS)) {
-      await unlink(path.join(dir, file)).catch(() => {});
-      await unlink(path.join(dir, file.replace(/\.webm$/, '.vtt'))).catch(() => {});
-      for (const event of Object.values(journal)) if (event?.video === file) delete event.video;
-    }
-  } catch {}
 }
 
 // Video (.webm) e sottotitoli (.vtt) per il lettore del pannello. Il video risponde anche alle richieste
@@ -1944,6 +1980,9 @@ server.listen(settings.port, '127.0.0.1', () => {
       + 'Sulla VPS usa lo schermo virtuale (HEADLESS=false e DISPLAY=:99, vedi deploy/install-linux-service.sh).');
   }
   if (settings.autoStartMonitor) setTimeout(() => tryStartMonitoring('avvio automatico'), 1500);
+  // Video e schermate di debug più vecchi di 20 giorni: cancellati all'avvio e poi controllati ogni ora.
+  cleanupDebugFiles();
+  setInterval(cleanupDebugFiles, 60 * 60 * 1000).unref();
   // Browser già avviato e pronto: al primo avviso non si attende l'avvio di Chromium.
   setTimeout(() => {
     getContext()
