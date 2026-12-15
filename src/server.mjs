@@ -489,10 +489,10 @@ async function saveDebugScreenshot(page, notificationId, { fullPage = true } = {
 const debugDir = () => path.join(settings.dataDir, DEBUG_DIR_NAME);
 const debugFileId = (id) => String(id).replace(/[^A-Za-z0-9._-]/g, '_');
 
-// Video, schermate e pagine salvate per il debug si cancellano 10 giorni dopo l'acquisto (o dopo il giro, se il
+// Video, schermate e pagine salvate per il debug si cancellano 20 giorni dopo l'acquisto (o dopo il giro, se il
 // bot si è fermato), così sulla VPS non si accumulano. Per sicurezza, se in quei giorni superano 2 GB in tutto
 // (es. moltissimi avvisi), si cancellano prima i più vecchi.
-const DEBUG_KEEP_DAYS = 10;
+const DEBUG_KEEP_DAYS = 20;
 const DEBUG_MAX_BYTES = 2 * 1024 ** 3;
 const OFFER_DEBUG_FILE = /^offer-debug-[A-Za-z0-9]{1,20}\.(?:png|html)$/;
 let debugCleanup = Promise.resolve();
@@ -513,7 +513,7 @@ function cleanupDebugFiles() {
     let total = 0;
     let expired = 0;
     let overLimit = 0;
-    // Dal più recente al più vecchio: si tiene ciò che ha meno di 10 giorni finché si resta sotto i 2 GB.
+    // Dal più recente al più vecchio: si tiene ciò che ha meno di 20 giorni finché si resta sotto i 2 GB.
     for (const entry of files.sort((a, b) => b.time - a.time)) {
       total += entry.size;
       if (entry.time >= oldest && total <= DEBUG_MAX_BYTES) continue;
@@ -542,7 +542,7 @@ function cleanupDebugFiles() {
 }
 
 // Video del giro d'acquisto (src/run-video.mjs): foto della scheda durante l'acquisto, montate dopo in un .webm
-// con i passaggi del bot come sottotitoli. Si guarda dal pannello ("Guarda il video"); cancellato dopo 10 giorni.
+// con i passaggi del bot come sottotitoli. Si guarda dal pannello ("Guarda il video"); cancellato dopo 20 giorni.
 let videoQueue = Promise.resolve();
 
 async function startTriggerVideo(page, trigger) {
@@ -1980,7 +1980,7 @@ server.listen(settings.port, '127.0.0.1', () => {
       + 'Sulla VPS usa lo schermo virtuale (HEADLESS=false e DISPLAY=:99, vedi deploy/install-linux-service.sh).');
   }
   if (settings.autoStartMonitor) setTimeout(() => tryStartMonitoring('avvio automatico'), 1500);
-  // Video e schermate di debug più vecchi di 10 giorni: cancellati all'avvio e poi controllati ogni ora.
+  // Video e schermate di debug più vecchi di 20 giorni: cancellati all'avvio e poi controllati ogni ora.
   cleanupDebugFiles();
   setInterval(cleanupDebugFiles, 60 * 60 * 1000).unref();
   // Browser già avviato e pronto: al primo avviso non si attende l'avvio di Chromium.
