@@ -169,3 +169,6 @@ body{background:radial-gradient(1200px 500px at 85% -10%,rgba(14,165,233,.08),tr
 /* Sui telefoni il testo della pillola è nascosto: oltre al colore, pallino pieno = attivo, anello vuoto = disattivato */
 @media(max-width:720px){.safe-pill .tiny-dot{width:9px;height:9px}.safe-pill:not(.active) .tiny-dot{background:transparent;box-shadow:inset 0 0 0 2px #d6955a}}
 @media(prefers-reduced-motion:reduce){.icon-button.spinning .refresh-icon{animation:none}}
+/* Video del giro d'acquisto */
+.event-link.event-video{font-weight:700}
+.event-video-pending{color:#8a969f;cursor:default}.event-video-pending:hover{text-decoration:none}

@@ -16,7 +16,7 @@ const translations = {
     senderAutoHelp: 'Legge fino a 50 messaggi nelle chat Keepa e usa la ricerca Telegram come ripiego. Se trova più mittenti non ne sceglie uno; senza corrispondenze apprende il primo avviso valido in modalità prova.',
     privacyNote: 'Sessioni e configurazione restano sul PC o server che ospita il programma.', saveConfiguration: 'Salva configurazione',
     protectionEyebrow: 'PROTEZIONI', activeLimits: 'Limiti attivi', marketplaceLimit: 'Marketplace europeo',
-    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', toleranceTitle: 'Tolleranza sul prezzo dell’articolo', snsTitle: 'Iscriviti e risparmia se costa meno', snsDetail: 'Solo per l’offerta in evidenza; frequenza 6 mesi. L’abbonamento resta attivo: annullalo tu da Account › Iscriviti e risparmia. I coupon della pagina vengono sempre attivati e confrontati.', shippingTitle: 'Spedizione massima accettata', shippingSaving: '% del risparmio (sconto)', ofSaving: '% risparmio', ofItem: '% articolo', shippingCap: 'Mai oltre', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
+    marketplaceLimitDetail: 'Segue il link dell’avviso; Regno Unito escluso', maxPrice: 'Prezzo massimo', maxPriceDetail: 'L’articolo non supera il prezzo nell’avviso Keepa', toleranceTitle: 'Tolleranza sul prezzo dell’articolo', snsTitle: 'Iscriviti e risparmia se costa meno', snsDetail: 'Solo per l’offerta in evidenza; frequenza 6 mesi. L’abbonamento resta attivo: annullalo tu da Account › Iscriviti e risparmia. I coupon della pagina vengono sempre attivati e confrontati.', videoTitle: 'Registra un video di ogni acquisto', videoDetail: 'Una foto della pagina al secondo, dall’avviso alla fine dell’ordine, con i passaggi del bot: “Guarda il video” sotto l’avviso. Rallenta un po’ gli acquisti; restano gli ultimi 10.', shippingTitle: 'Spedizione massima accettata', shippingSaving: '% del risparmio (sconto)', ofSaving: '% risparmio', ofItem: '% articolo', shippingCap: 'Mai oltre', shippingPercent: '% del prezzo dell’articolo', shippingFixed: 'Importo fisso', save: 'Salva',
     keepaCondition: 'Tipologia Keepa', keepaConditionDetail: 'Stessa condizione dell’avviso (nuovo, usato, Warehouse…)', checkedCart: 'Carrello controllato',
     checkedCartDetail: 'Un solo articolo per ordine',
     orderNotice: 'Ogni avviso Keepa valido avvia il controllo dell’ASIN sul marketplace indicato dal link. Il totale non può superare il prezzo dell’articolo più la spedizione massima impostata; viene scelta solo un’offerta nella condizione indicata dall’avviso Keepa (nuovo, Amazon, usato e grado, Warehouse, ricondizionato).',
@@ -75,7 +75,7 @@ const translations = {
     senderAutoHelp: 'Checks up to 50 messages in Keepa chats, then falls back to Telegram search. It will not choose if multiple senders match; otherwise it learns from the first valid alert in test mode.',
     privacyNote: 'Sessions and settings stay on the PC or server running the program.', saveConfiguration: 'Save settings',
     protectionEyebrow: 'SAFEGUARDS', activeLimits: 'Active limits', marketplaceLimit: 'European marketplace',
-    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', toleranceTitle: 'Tolerance on the item price', snsTitle: 'Subscribe & Save when cheaper', snsDetail: 'Featured offer only; every 6 months. The subscription stays active: cancel it yourself from Account › Subscribe & Save.', shippingTitle: 'Maximum shipping accepted', shippingSaving: '% of the saving (discount)', ofSaving: '% saving', ofItem: '% item', shippingCap: 'Never above', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
+    marketplaceLimitDetail: 'Follows the alert link; United Kingdom excluded', maxPrice: 'Maximum price', maxPriceDetail: 'The item never exceeds the Keepa alert price', toleranceTitle: 'Tolerance on the item price', snsTitle: 'Subscribe & Save when cheaper', snsDetail: 'Featured offer only; every 6 months. The subscription stays active: cancel it yourself from Account › Subscribe & Save.', videoTitle: 'Record a video of every purchase', videoDetail: 'One snapshot of the page per second, from the alert to the end of the order, with the bot’s steps: “Watch the video” under the alert. Slows purchases down a little; the last 10 are kept.', shippingTitle: 'Maximum shipping accepted', shippingSaving: '% of the saving (discount)', ofSaving: '% saving', ofItem: '% item', shippingCap: 'Never above', shippingPercent: '% of the item price', shippingFixed: 'Fixed amount', save: 'Save',
     keepaCondition: 'Keepa condition', keepaConditionDetail: 'Same condition as the alert (new, used, Warehouse…)', checkedCart: 'Cart verification', checkedCartDetail: 'One item per order',
     orderNotice: 'Each valid Keepa alert starts an ASIN check on the marketplace in its link. The order total cannot exceed the item price plus the maximum shipping set above; only an offer in the condition stated by the Keepa alert is chosen (new, Amazon, used and grade, Warehouse, refurbished).',
     connectionsEyebrow: 'CONNECTIONS', connectAccounts: 'Connect your accounts', initialAccess: 'Initial sign-in and verification',
@@ -272,6 +272,16 @@ function renderEvents(events) {
     }
     if (event.error) card.append(element('div', 'event-reason', event.error));
     const links = element('div', 'event-links');
+    if (event.video && event.id) {
+      // Video del giro d'acquisto con i passaggi del bot (pagina /video).
+      const watch = element('a', 'event-link event-video', it ? 'Guarda il video ▶' : 'Watch the video ▶');
+      watch.href = `/video?id=${encodeURIComponent(event.id)}`;
+      watch.target = '_blank';
+      watch.rel = 'noopener';
+      links.append(watch);
+    } else if (event.videoPending) {
+      links.append(element('span', 'event-link event-video-pending', it ? 'Video in preparazione…' : 'Preparing video…'));
+    }
     if (event.debugImage) {
       const shot = element('a', 'event-link', it ? 'Vedi schermata ↗' : 'View screenshot ↗');
       shot.href = `/debug/${encodeURIComponent(event.debugImage)}`;
@@ -452,6 +462,7 @@ function renderShipping(config) {
   $('#shippingCap').value = String(config.shippingCapEur ?? 25).replace('.', ',');
   $('#priceTolerance').value = String(config.priceTolerancePercent ?? 2).replace('.', ',');
   $('#subscribeSave').checked = config.subscribeSave !== false;
+  $('#recordVideo').checked = config.recordVideo !== false;
   shippingExample();
 }
 
@@ -640,10 +651,11 @@ $('#shippingForm').addEventListener('submit', async (event) => {
       savingPercent: $('#shippingSaving').value,
       capEuros: $('#shippingCap').value,
       tolerancePercent: $('#priceTolerance').value,
-      subscribeSave: $('#subscribeSave').checked
+      subscribeSave: $('#subscribeSave').checked,
+      recordVideo: $('#recordVideo').checked
     }) });
     shippingDirty = false;
-    showToast(currentLanguage === 'it' ? 'Spedizione massima salvata.' : 'Maximum shipping saved.');
+    showToast(currentLanguage === 'it' ? 'Impostazioni salvate.' : 'Settings saved.');
     await refresh();
   } catch (error) {
     showToast(error.message, true);
