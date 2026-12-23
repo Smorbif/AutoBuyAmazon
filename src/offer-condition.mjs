@@ -5,7 +5,7 @@ export const CONDITION_KINDS = ['any', 'buybox', 'buybox_used', 'new', 'amazon',
 export const USED_GRADES = ['like_new', 'very_good', 'good', 'acceptable'];
 
 const GRADE_PATTERNS = {
-  like_new: /come nuovo|like new|wie neu|comme neuf|como nuevo|als nieuw|jak nowy|som ny/i,
+  like_new: /come nuovo|like new|wie neu|comme neuf|como nuevo|als nieuw|jak now[yea]|som ny/i,
   very_good: /ottime condizioni|very good|sehr gut|tr[eè]s bon [ée]tat|muy bueno|zeer goed|bardzo dobry|mycket bra/i,
   good: /buone condizioni|\bgood\b|\bgut\b|bon [ée]tat|\bbueno\b|\bgoed\b|\bdobry\b|\bbra\b/i,
   acceptable: /accettabil|acceptab|akzeptabel|[ée]tat correct|aceptable|acceptabel|dopuszczaln|godtagbar/i
@@ -17,7 +17,7 @@ const KEEPA_PATTERNS = [
   ['warehouse', /warehouse|retourenkauf|seconda mano amazon|amazon seconde main|segunda mano de amazon/i],
   ['refurbished', /ricondizionat|refurbished|renewed|generalüberholt|reconditionn|reacondicionad|gereviseerd|odnowion|rekonditionerad/i],
   ['collectible', /da collezione|collectible|sammlerst|de collection|coleccionable|verzamel|kolekcjonersk|samlarobjekt/i],
-  ['used', /usato|\bused\b|gebraucht|d['’]occasion|occasion|segunda mano|tweedehands|gebruikt|używan|begagnad/i],
+  ['used', /usato|\bused\b|gebraucht|d['’]occasion|occasion|segunda mano|2\.?\s?ª\s?mano|tweedehands|gebruikt|używan|begagna[dt]/i],
   ['amazon', /^\s*amazon\s*$|prezzo amazon|amazon price|amazon-preis|prix amazon|precio de amazon|venduto da amazon|sold by amazon/i],
   ['new', /nuovo|\bnew\b|\bneu\b|\bneuf\b|\bnuevo\b|\bnieuw\b|\bnowy\b|\bny\b/i]
 ];
@@ -94,19 +94,28 @@ export function describeCondition(condition) {
   return condition.grade ? `${names[condition.kind]} (${grades[condition.grade]} o migliore)` : names[condition.kind];
 }
 
-/** Classifica un'offerta Amazon a partire dall'intestazione condizione e dal venditore. */
+const NEW_HEADING = /^(?:nuov[oa]|new|neu|neufs?|neuve|nuev[oa]|nieuw|now[yea]|ny(?:tt|a)?)(?![a-z])/i;
+
+/**
+ * Classifica un'offerta Amazon a partire dall'intestazione condizione ("Nuovo", "Usato - Come nuovo"…) e dal venditore.
+ * Con un'intestazione non riconosciuta il tipo è "unknown": così un usato scritto in un modo mai visto non viene
+ * mai comprato per un avviso sul nuovo.
+ */
 export function classifyAmazonOffer(heading, seller) {
-  const head = String(heading || '');
+  const head = String(heading || '').trim();
   const sold = String(seller || '');
-  const refurbished = KEEPA_PATTERNS.find(([kind]) => kind === 'refurbished')[1].test(head);
-  const collectible = KEEPA_PATTERNS.find(([kind]) => kind === 'collectible')[1].test(head);
-  const used = !refurbished && !collectible && KEEPA_PATTERNS.find(([kind]) => kind === 'used')[1].test(head);
+  const pattern = (wanted) => KEEPA_PATTERNS.find(([kind]) => kind === wanted)[1];
+  const refurbished = pattern('refurbished').test(head);
+  const collectible = !refurbished && pattern('collectible').test(head);
   const sellerName = sold.replace(/^\s*(?:sold by|venduto da|verkauf durch|vendu par|vendido por|verkocht door|sprzedawca|säljs av)\s*/i, '').split(/\n/)[0].trim();
   const warehouse = /warehouse|retourenkauf|seconda mano|seconde main|segunda mano|tweedehands/i.test(sellerName);
   const soldByAmazon = !warehouse && /^amazon(?:\.[a-z.]+|\s+eu\b.*)?$/i.test(sellerName);
+  const grade = refurbished || collectible ? null : gradeOf(head);
+  // Solo l'usato ha un grado ("Como nuevo", "Sehr gut"), e Amazon Seconda mano (Warehouse) non vende articoli nuovi.
+  const used = !refurbished && !collectible && (pattern('used').test(head) || grade !== null || warehouse);
   return {
-    kind: refurbished ? 'refurbished' : collectible ? 'collectible' : used ? 'used' : 'new',
-    grade: used ? gradeOf(head) : null,
+    kind: refurbished ? 'refurbished' : collectible ? 'collectible' : used ? 'used' : NEW_HEADING.test(head) ? 'new' : 'unknown',
+    grade: used ? grade : null,
     soldByAmazon,
     warehouse
   };
