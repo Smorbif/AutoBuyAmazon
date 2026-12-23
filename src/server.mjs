@@ -329,7 +329,7 @@ async function detectOffer(page, trigger) {
   if (matches.length === 0) {
     const wanted = trigger.condition?.kind && trigger.condition.kind !== 'any' ? `, condizione ${describeCondition(trigger.condition)}` : '';
     if (cheapest === null && skippedByCondition) {
-      throw new Error(`Nessuna offerta nella condizione tracciata su Keepa (${describeCondition(trigger.condition)}); ${skippedByCondition} offerte di altra condizione ignorate.`);
+      throw new Error(`Nessuna offerta nella condizione tracciata su Keepa (${describeCondition(trigger.condition)}); ${skippedByCondition === 1 ? '1 offerta di altra condizione ignorata' : `${skippedByCondition} offerte di altra condizione ignorate`}.`);
     }
     const seen = cheapest === null ? `nessun prezzo leggibile${wanted}` : `migliore offerta vista ${formatMarketplacePrice(cheapest, trigger.currency)}${wanted}`;
     const debug = cheapest === null ? await saveOfferDebug(page, trigger) : null;
@@ -1009,17 +1009,9 @@ async function applyCoupon(page, trigger) {
   return applied;
 }
 
-// Salva l'HTML della pagina prodotto in data/debug (per analizzare elementi non riconosciuti).
-async function saveProductHtml(page, trigger, tag) {
-  try {
-    const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
-    await mkdir(dir, { recursive: true });
-    const name = `${tag}-${trigger.asin}-${Date.now()}.html`;
-    await writeFile(path.join(dir, name), await page.content(), 'utf8');
-    return name;
-  } catch {
-    return null;
-  }
+// Zona del prodotto (foto, prezzo e riquadro d'acquisto), per capire perché il prezzo "Iscriviti e risparmia" non si legge.
+function saveProductHtml(page, trigger) {
+  return saveDebugHtml(page, trigger, ['#ppd', '#dp-container', '#desktop_buybox', '#buybox', '#rightCol']);
 }
 
 const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
@@ -1264,24 +1256,30 @@ function playwrightReason(error) {
   return text.split('\n')[0].replace(/^[\w.]+:\s*/, '').trim().slice(0, 160);
 }
 
-// Riquadro d'acquisto in data/debug per capire perché "Iscriviti e risparmia" non è riuscito: senza script,
-// indirizzo di consegna, nome dell'account e valori dei campi nascosti (token di sessione).
-async function saveBuyBoxHtml(page, trigger) {
+// Riquadro d'acquisto, per capire perché "Iscriviti e risparmia" non è riuscito.
+function saveBuyBoxHtml(page, trigger) {
+  return saveDebugHtml(page, trigger, ['#desktop_buybox', '#buybox', '#rightCol']);
+}
+
+// Salva in data/debug l'HTML della prima zona trovata tra i selettori, più le finestre di Amazon aperte fuori da
+// essa, senza dati personali: niente menu di Amazon, script, indirizzo di consegna né valori dei campi nascosti
+// (token di sessione), e il nome dell'account diventa [nome]. Restituisce il nome del file (null se non salvato).
+async function saveDebugHtml(page, trigger, selectors) {
   try {
-    let html = await page.evaluate(() => {
-      const box = document.querySelector('#desktop_buybox') || document.querySelector('#buybox') || document.querySelector('#rightCol');
+    let html = await page.evaluate((selectors) => {
+      const box = selectors.map((selector) => document.querySelector(selector)).find(Boolean);
       if (!box) return '';
-      // Anche le finestre di Amazon aperte in quel momento (es. elenco delle frequenze), che stanno fuori dal riquadro.
+      // Anche le finestre di Amazon aperte in quel momento (es. elenco delle frequenze), che stanno fuori dalla zona.
       const popovers = [...document.querySelectorAll('.a-popover')].filter((el) => !box.contains(el) && el.getClientRects().length);
       const parts = [box, ...popovers].map((el) => {
         const clone = el.cloneNode(true);
-        clone.querySelectorAll('script, style, noscript, svg, iframe, [id*="contextualingress" i], [id*="glow-ingress" i], [id*="location" i]').forEach((item) => item.remove());
+        clone.querySelectorAll('script, style, noscript, svg, iframe, #navbar, #nav-main, header, footer, [id*="contextualingress" i], [id*="glow-ingress" i], [id*="location" i]').forEach((item) => item.remove());
         clone.querySelectorAll('input[type="hidden"]').forEach((item) => item.setAttribute('value', ''));
         return clone.outerHTML;
       });
       const panel = document.querySelector('#all-offers-display, #aod-container');
-      return `<!-- ${location.pathname} · pannello "Tutte le offerte": ${panel ? 'presente' : 'assente'} · finestre aperte: ${popovers.length} -->\n${parts.join('\n<!-- finestra aperta -->\n')}`;
-    });
+      return `<!-- ${location.pathname} · ${box.id ? `#${box.id}` : box.tagName.toLowerCase()} · pannello "Tutte le offerte": ${panel ? 'presente' : 'assente'} · finestre aperte: ${popovers.length} -->\n${parts.join('\n<!-- finestra aperta -->\n')}`;
+    }, selectors);
     if (!html) return null;
     const name = String(trigger.accountName || '').trim();
     if (name.length >= 3) html = html.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[nome]');
@@ -1376,12 +1374,16 @@ async function trySubscribeAndSave(page, trigger, offer, offersUrl) {
     '[id*="snsAccordionRow"] .a-price:not(.a-text-price) .a-offscreen', '[id*="sns" i][id*="price" i] .a-offscreen',
     '[id*="subscri" i] .a-price:not(.a-text-price) .a-offscreen', '#sns-base-price', '#subscriptionPrice'
   ].join(', ')).first();
-  const pageText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
-  const mentionsSns = SNS_LABEL.test(pageText);
+  // "Iscriviti e risparmia" scritto nella zona del prodotto (prezzo e riquadro d'acquisto). Mai nel menu di Amazon in
+  // alto, che ha sempre il link "Iscriviti e risparmia", anche sulle pagine dei prodotti senza questa opzione.
+  const mentionsSns = await page.evaluate((label) => {
+    const area = document.querySelector('#ppd') || document.querySelector('#dp-container') || document.querySelector('#rightCol');
+    return Boolean(area) && new RegExp(label, 'i').test(area.innerText || '');
+  }, SNS_LABEL.source).catch(() => false);
   if (!(await priceNode.count().catch(() => 0))) {
     if (mentionsSns) {
-      // La pagina parla di "Iscriviti e risparmia" ma il prezzo non è stato trovato: si salva l'HTML per analizzarla.
-      const file = await saveProductHtml(page, trigger, 'sns');
+      // La pagina offre "Iscriviti e risparmia" ma il prezzo non è stato trovato: si salva l'HTML per analizzarla.
+      const file = await saveProductHtml(page, trigger);
       logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: opzione presente nella pagina ma prezzo non riconosciuto${file ? ` (pagina salvata in data/debug/${file})` : ''}; acquisto singolo.`);
     } else {
       logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: opzione non presente nella pagina.`);
@@ -1390,7 +1392,7 @@ async function trySubscribeAndSave(page, trigger, offer, offersUrl) {
   }
   const snsCents = extractMarketplaceMinor(await priceNode.textContent().catch(() => ''), trigger.currency);
   logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: prezzo ${snsCents === null ? 'non leggibile' : formatMarketplacePrice(snsCents, trigger.currency)} contro acquisto singolo ${formatMarketplacePrice(offer.effectiveCents ?? offer.cents, trigger.currency)}.`);
-  if (snsCents === null) await saveProductHtml(page, trigger, 'sns');
+  if (snsCents === null) await saveProductHtml(page, trigger);
   // Confronto con l'acquisto singolo al netto del coupon: se il coupon lo rende più conveniente, niente abbonamento.
   const oneTimeCents = offer.effectiveCents ?? offer.cents;
   if (snsCents === null || snsCents >= oneTimeCents) {
