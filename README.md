@@ -6,12 +6,12 @@ Pannello grafico in italiano e inglese per usare gli avvisi Keepa come trigger d
 
 1. Legge i nuovi avvisi Keepa da Telegram oppure controlla periodicamente **Notifiche recenti** nel sito Keepa.
 2. Ricava ASIN, prezzo e marketplace dal messaggio o dal link nella riga dell’avviso e inoltra i dati al runner.
-3. Cerca le offerte sullo stesso marketplace Amazon, nello stesso ASIN e nella valuta dell’avviso.
+3. Cerca le offerte sullo stesso marketplace Amazon, nello stesso ASIN e nella valuta dell’avviso: prima quella in evidenza nella pagina, poi l’elenco di tutte le offerte (usato, Amazon Seconda mano, altri venditori).
 4. Se l’acquisto automatico è attivo, controlla carrello e totale e prova a inviare l’ordine.
 
-Keepa resta la fonte dei criteri di tracking e dell’avviso. Come richiesto, il runner non applica un secondo filtro per venditore o condizione: seleziona l’offerta più economica dell’ASIN entro il prezzo dell’avviso. Se vuoi che il venditore o la condizione siano vincolanti anche nel checkout, il codice attuale non li verifica.
+Keepa resta la fonte dei criteri di tracking e dell’avviso. Il runner compra solo un’offerta nella condizione tracciata su Keepa (nuovo, venduto da Amazon, usato con il suo grado, Amazon Seconda mano, Buy Box…) ed entro il prezzo dell’avviso, con la tolleranza impostata nel pannello: tra quelle adatte prende la meno cara. Se l’avviso non indica una condizione, vale qualsiasi offerta. Un’offerta con una condizione scritta in un modo non riconosciuto non viene comprata.
 
-Il prezzo dell’avviso è anche il limite massimo del totale dell’ordine, spedizione inclusa. Non viene aggiunto un margine: gli ordini con spedizione a pagamento oltre il prezzo indicato vengono fermati.
+Il totale dell’ordine può superare il prezzo dell’offerta solo della spedizione accettata nel pannello (“Limiti attivi”; valori predefiniti in `.env.example`): oltre quel tetto l’ordine viene fermato prima del clic finale.
 
 ## Avvio su Windows
 

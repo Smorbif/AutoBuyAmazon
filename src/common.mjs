@@ -96,7 +96,7 @@ export function reloadSettings() {
     // Tetto assoluto della spedizione, per tutte le modalità (0 = nessun tetto).
     shippingCapCents: Math.round(Math.min(1000, Math.max(0, Number.parseFloat(process.env.SHIPPING_MAX_CAP_EUR ?? '25') || 0)) * 100),
     // Tolleranza sul prezzo dell'articolo rispetto al prezzo dell'avviso Keepa, in % (0-20).
-    // Velocità: "Compra ora" per le offerte in evidenza e niente immagini/video/font nelle pagine del bot.
+    // Velocità: "Compra ora" per le offerte in evidenza e niente immagini e font nelle pagine del bot.
     buyNowFastPath: !/^false$/i.test(process.env.BUY_NOW_FAST_PATH || 'true'),
     blockImages: !/^false$/i.test(process.env.BLOCK_IMAGES || 'true'),
     // "Iscriviti e risparmia" se più conveniente (frequenza 6 mesi) e annullamento dell'abbonamento dopo l'ordine.

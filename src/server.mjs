@@ -7,6 +7,7 @@ import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/p
 import { chromium } from 'playwright';
 import { classifyAmazonOffer, offerMatchesCondition, describeCondition } from './offer-condition.mjs';
 import { startRunRecording, encodeRunVideo, buildCaptions, VIDEO_FILE } from './run-video.mjs';
+import { firstAmount, readProduct, readCoupon, redeemCoupon, COUPON_ATTR, submitProductForm, BUY_NOW, ADD_TO_CART, readOffers, OFFERS_PER_PAGE, submitOfferForm, readCart, submitCart, saveLineForLater, setLineQuantityToOne, readTotalCents, readCheckout } from './amazon-pages.mjs';
 import { settings, projectRoot, reloadSettings, amazonBaseUrl, amazonMarketplaceFromUrl, normalizeText, extractMarketplaceMinor, formatMarketplacePrice, validateTrigger, persistEnvValue, normalizeAmazonMarketplaceHost, EU_AMAZON_MARKETPLACES, AMAZON_MARKETPLACE_LABELS, readAmazonMarkets, recordAmazonMarket, forgetAmazonMarket, affiliateTagFor } from './common.mjs';
 
 await mkdir(settings.profileDir, { recursive: true });
@@ -168,18 +169,37 @@ async function getContext() {
     context = await chromium.launchPersistentContext(settings.profileDir, {
       // Su Linux senza schermo (es. VPS senza Xvfb) la finestra non può aprirsi: si ripiega su headless.
       headless: settings.headless || (process.platform === 'linux' && !process.env.DISPLAY),
-      viewport: { width: 1440, height: 1000 }
+      viewport: { width: 1440, height: 1000 },
+      // Pagine più leggere: niente immagini e font (prezzi, testi e pulsanti restano). Spenti con le opzioni del browser
+      // e non con context.route: Playwright, quando filtra le richieste, disattiva la cache, e a ogni avviso si
+      // riscaricherebbero e ricompilerebbero tutti gli script di Amazon.
+      args: settings.blockImages ? ['--blink-settings=imagesEnabled=false', '--disable-remote-fonts'] : []
     });
     context.on('close', () => { context = null; });
-    // Pagine più leggere: niente immagini, video e font (prezzi, testi e pulsanti restano).
-    if (settings.blockImages) {
-      await context.route('**/*', (route) => {
-        const type = route.request().resourceType();
-        return ['image', 'media', 'font'].includes(type) ? route.abort() : route.continue();
-      }).catch(() => {});
-    }
   }
   return context;
+}
+
+// Scheda vuota già pronta per il prossimo avviso: aprirne una sul momento, su una VPS piccola, costa fino a un secondo.
+const emptyTab = (browserContext) => browserContext.pages().find((page) => page.url() === 'about:blank');
+
+async function takeTab(browserContext) {
+  const ready = emptyTab(browserContext);
+  if (ready) {
+    const alive = await Promise.race([
+      ready.bringToFront().then(() => true, () => false),
+      new Promise((resolve) => setTimeout(() => resolve(false), 5000).unref())
+    ]);
+    if (alive) return ready;
+    ready.close().catch(() => {});
+  }
+  return browserContext.newPage();
+}
+
+async function returnTab(page) {
+  const browserContext = page.context();
+  if (!emptyTab(browserContext)) await browserContext.newPage().catch(() => {});
+  await page.close().catch(() => {});
 }
 
 // Scritture una alla volta (il registro lo aggiornano anche il montaggio dei video e il pannello).
@@ -193,279 +213,142 @@ function saveJournal() {
 const PLACE_ORDER_SELECTOR = '#submitOrderButtonId input, #submitOrderButtonId, input[name="placeYourOrder1"], #placeOrder input, #placeOrder, #bottomSubmitOrderButtonId input, #bottomSubmitOrderButtonId';
 const PLACE_ORDER_TEXT = /^\s*(?:acquista ora|effettua (?:l['’])?ordine|invia (?:l['’])?ordine|buy now|place your order|jetzt kaufen|kaufen|bestellen|acheter maintenant|passer (?:votre|la) commande|comprar ahora|realizar pedido|nu kopen|bestelling plaatsen|kup teraz|kupuj[eę] i płac[eę]|k[oö]p nu|slutf[oö]r k[oö]p)\s*$/i;
 const ORDER_TOTAL_LABEL = /totale (?:dell['’])?ordine|importo totale|order total|gesamtsumme|gesamtbetrag|total de la commande|montant total|total del pedido|importe total|totaal bestelling|suma zam[oó]wienia|razem|ordersumma|totalt/i;
-const OFFER_READY_SELECTOR = '#aod-pinned-offer, #aod-offer, .olpOffer, #add-to-cart-button, #outOfStock, #availability';
-const ADD_TO_CART_NAME = /aggiungi al carrello|add to (?:cart|basket)|in den einkaufswagen|ajouter au panier|añadir a (?:la )?cesta|in winkelwagen|do koszyka|kundvagnen/i;
 
-// Testo del primo elemento di ogni selettore dentro root, letto in un colpo solo e senza attese:
-// la pagina è già pronta, quindi un selettore assente non deve costare un secondo di timeout.
-async function quickTexts(root, selectors, { inner = false } = {}) {
-  return root.evaluate((element, { selectors, inner }) => selectors.map((selector) => {
-    const node = element.querySelector(selector);
-    return node ? String((inner ? node.innerText : node.textContent) || '') : '';
-  }), { selectors, inner }, { timeout: 3000 }).catch(() => selectors.map(() => ''));
+// Condizioni che l'offerta in evidenza di solito non ha (o non riporta per intero): si leggono subito tutte le offerte.
+const OFFERS_ONLY_KINDS = ['used', 'warehouse', 'buybox_used', 'refurbished', 'collectible'];
+
+// Dati da leggere nella pagina prodotto secondo l'avviso e le impostazioni.
+function productOptions(trigger, options = {}) {
+  return {
+    offersOnly: OFFERS_ONLY_KINDS.includes(trigger.condition?.kind),
+    subscribe: settings.autoBuy && settings.subscribeSave,
+    snsLabel: SNS_LABEL,
+    ...options
+  };
 }
 
-const CARD_PRICE_SELECTORS = [
-  '.priceToPay .a-offscreen', '.priceToPay .aok-offscreen', '.apexPriceToPay .a-offscreen',
-  '[id^="aod-price-"] .a-offscreen', '[id^="aod-price-"] .aok-offscreen',
-  '.a-price:not(.a-text-price) .a-offscreen', '.a-price:not(.a-text-price) .aok-offscreen', '.a-price:not(.a-text-price)'
-];
-
-async function cardPriceCents(card, currency) {
-  // Prima il prezzo da pagare, poi qualsiasi prezzo non barrato.
-  for (const value of await quickTexts(card, CARD_PRICE_SELECTORS)) {
-    const cents = extractMarketplaceMinor(value, currency);
-    if (cents !== null) return cents;
+// Apre la pagina prodotto e la legge appena è arrivata la parte che serve (vedi readProduct).
+async function openProduct(page, trigger, url, options = {}) {
+  const reading = productOptions(trigger, options);
+  trigger.video?.hold();
+  await page.goto(url, { waitUntil: reading.wholePage ? 'domcontentloaded' : 'commit', timeout: 45000 });
+  let product = await readProduct(page, reading);
+  if (!product.recognized) {
+    // Nessuna zona del prodotto: può essere la pagina "Continua con gli acquisti" o un CAPTCHA.
+    await passAmazonInterstitial(page, url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    product = await readProduct(page, reading);
   }
-  const text = await card.innerText({ timeout: 3000 }).catch(() => '');
-  return extractMarketplaceMinor(text, currency);
+  trigger.headerOnly = product.stopped && reading.offersOnly;
+  return product;
 }
 
-const CARD_REFERENCE_SELECTORS = ['.apex-basisprice-value .a-offscreen', '.a-text-price[data-a-strike="true"] .a-offscreen', '.basisPrice .a-offscreen', '.a-text-price .a-offscreen'];
-
-// Prezzo di riferimento barrato ("Prezzo consigliato", "Prezzo più basso degli ultimi 30 giorni", "Was").
-async function cardReferenceCents(card, currency) {
-  for (const value of await quickTexts(card, CARD_REFERENCE_SELECTORS)) {
-    const cents = extractMarketplaceMinor(value, currency);
-    if (cents !== null) return cents;
-  }
-  return null;
+// Tutte le offerte del prodotto. Se Amazon non risponde alla richiesta diretta, si apre il suo pannello.
+async function loadOffers(page, trigger, productUrl, pageNumber) {
+  const query = { asin: trigger.asin, condition: trigger.condition, pageNumber };
+  const direct = await readOffers(page, query).catch(() => null);
+  if (direct?.valid || pageNumber > 1) return direct?.offers || [];
+  logActivity('info', `Offerte di ${trigger.asin}: richiesta diretta non riuscita, apro il pannello "Tutte le offerte".`);
+  await openProduct(page, trigger, productUrl.replace('?', '?aod=1&'), { wholePage: true });
+  // Il pannello si apre quando la foto principale è caricata: con le immagini spente lo si segnala a mano.
+  await page.evaluate(() => document.querySelector('#landingImage')?.dispatchEvent(new Event('load'))).catch(() => {});
+  await page.waitForSelector('#aod-offer, #aod-pinned-offer', { state: 'attached', timeout: 10000 }).catch(() => {});
+  return (await readOffers(page, { ...query, fromPanel: true }).catch(() => null))?.offers || [];
 }
 
-async function offerCards(page) {
-  const cards = [];
-  // Pannello "Tutte le offerte" (AOD): offerta in evidenza + altre offerte.
-  const pinned = page.locator('#aod-pinned-offer').first();
-  if (await pinned.count().catch(() => 0)) {
-    // Il prezzo dell'offerta in evidenza può stare fuori dal suo contenitore (#aod-price-0).
-    const pinnedPrice = page.locator('#aod-price-0').first();
-    cards.push({ priceCard: pinned, sellerCard: pinned, featured: true, fallbackPriceCard: (await pinnedPrice.count().catch(() => 0)) ? pinnedPrice : null, actionCard: pinned });
-  }
-  for (const card of await page.locator('#aod-offer').all().catch(() => [])) cards.push({ priceCard: card, sellerCard: card, actionCard: card });
-  if (!cards.length) {
-    for (const card of await page.locator('.olpOffer, [data-csa-c-offer-id]').all().catch(() => [])) cards.push({ priceCard: card, actionCard: card });
-  }
-  // Buy box della pagina prodotto: sempre come candidato aggiuntivo.
-  for (const selector of ['#corePrice_feature_div', '#corePriceDisplay_desktop_feature_div', '#apex_desktop', '#desktop_buybox', '#buybox']) {
-    const box = page.locator(selector).first();
-    if (await box.count().catch(() => 0)) {
-      const buyBox = page.locator('#desktop_buybox, #buybox, #addToCart_feature_div').first();
-      if (await buyBox.count().catch(() => 0)) cards.push({ priceCard: box, actionCard: buyBox, buyBox: true });
-      break;
-    }
-  }
-  return cards;
-}
-
-async function waitForOfferPrices(page) {
-  await page.waitForFunction(() => {
-    const nodes = document.querySelectorAll('#aod-pinned-offer .a-price, #aod-price-0 .a-price, #aod-offer .a-price, #corePrice_feature_div .a-price, #corePriceDisplay_desktop_feature_div .a-price, #apex_desktop .a-price');
-    return [...nodes].some((node) => /\d/.test(node.textContent || ''));
-  }, null, { timeout: 15000 }).catch(() => {});
-}
-
-async function saveOfferDebug(page, trigger) {
-  try {
-    const base = path.join(settings.dataDir, `offer-debug-${trigger.asin}`);
-    await page.screenshot({ path: `${base}.png`, fullPage: false });
-    await writeFile(`${base}.html`, await page.content(), 'utf8');
-    return `${base}.png`;
-  } catch {
-    return null;
-  }
-}
-
-async function detectOffer(page, trigger) {
-  await page.waitForSelector(OFFER_READY_SELECTOR, { timeout: 20000 }).catch(() => {});
-  // Il pannello AOD si carica in modo asincrono dopo la pagina prodotto.
-  if (!(await page.locator('#aod-pinned-offer, #aod-offer').count().catch(() => 0))) {
-    await page.waitForSelector('#aod-pinned-offer, #aod-offer', { timeout: 4000 }).catch(() => {});
-  }
-  await waitForOfferPrices(page);
-  const cards = await offerCards(page);
-  if (cards.length === 0) {
-    const debug = await saveOfferDebug(page, trigger);
-    throw new Error(`Amazon non ha mostrato offerte riconoscibili; nessun acquisto eseguito.${debug ? ` Schermata salvata in ${debug}.` : ''}`);
-  }
-
+/**
+ * Sceglie l'offerta da comprare. L'offerta in evidenza, se è nella condizione dell'avviso ed entro il prezzo, si prende
+ * subito: è la strada più veloce ("Compra ora"). Altrimenti si leggono tutte le offerte e si prende la meno cara.
+ * L'offerta scelta ha featured = true se è quella in evidenza nella pagina, form se si aggiunge al carrello dall'elenco.
+ */
+async function detectOffer(page, trigger, product, productUrl) {
+  const price = (cents) => formatMarketplacePrice(cents, trigger.currency);
   // Tolleranza: piccole differenze di prezzo (arrotondamenti, pochi centesimi) non fanno perdere l'offerta.
   const itemCap = trigger.maxItemCents + Math.floor(trigger.maxItemCents * settings.priceTolerancePercent / 100);
   trigger.itemCapCents = itemCap;
-  // Coupon della pagina prodotto: vale per l'offerta in evidenza (Buy Box).
-  const coupon = settings.applyCoupons ? await readCoupon(page, trigger.currency) : null;
-  const matches = [];
-  let cheapest = null;
-  let skippedByCondition = 0;
-  for (const item of cards) {
-    const { priceCard, actionCard, fallbackPriceCard } = item;
-    const [heading] = item.buyBox ? [''] : await quickTexts(priceCard, ['#aod-offer-heading'], { inner: true });
-    let seller;
-    if (item.buyBox) {
-      [seller] = await quickTexts(page.locator('html'), ['#merchantInfoFeature_feature_div #sellerProfileTriggerId, #merchantInfoFeature_feature_div .offer-display-feature-text-message, #merchant-info'], { inner: true });
-    } else {
-      const [soldByLink, soldByBox] = await quickTexts(item.sellerCard || priceCard, ['#aod-offer-soldBy a, #aod-offer-soldBy .a-col-right', '#aod-offer-soldBy'], { inner: true });
-      seller = soldByLink.trim() ? soldByLink : soldByBox;
-    }
-    const offerCondition = { ...classifyAmazonOffer(heading, seller), featured: Boolean(item.featured || item.buyBox) };
-    if (!offerMatchesCondition(offerCondition, trigger.condition)) {
-      skippedByCondition += 1;
-      continue;
-    }
-    let cents = await cardPriceCents(priceCard, trigger.currency);
-    if (cents === null && fallbackPriceCard) cents = await cardPriceCents(fallbackPriceCard, trigger.currency);
-    if (cents === null) continue;
-    // Prezzo effettivo: con il coupon (solo offerta in evidenza) il confronto con l'avviso usa il prezzo scontato.
-    const couponCents = coupon && offerCondition.featured ? Math.min(cents - 1, couponValueCents(coupon, cents)) : 0;
-    const effective = cents - Math.max(0, couponCents);
-    if (cheapest === null || effective < cheapest) cheapest = effective;
-    if (effective > itemCap) continue;
-    const referenceCents = await cardReferenceCents(priceCard, trigger.currency)
-      ?? (fallbackPriceCard ? await cardReferenceCents(fallbackPriceCard, trigger.currency) : null);
-    matches.push({ card: actionCard, cents, referenceCents, featured: offerCondition.featured,
-      couponCents: Math.max(0, couponCents), effectiveCents: effective, coupon: couponCents > 0 ? coupon : null });
+  const assess = (raw, heading) => {
+    const condition = { ...classifyAmazonOffer(heading, raw.seller), featured: Boolean(raw.featured) };
+    if (raw.used) condition.kind = 'used';
+    const cents = firstAmount(raw.prices, trigger.currency);
+    return { heading, seller: raw.seller, cents, effectiveCents: cents, couponCents: 0, coupon: null, featured: false,
+      form: raw.form || null, referenceCents: firstAmount(raw.references, trigger.currency), suitable: offerMatchesCondition(condition, trigger.condition) };
+  };
+
+  // Offerta in evidenza, letta dalla pagina prodotto.
+  const { box } = product;
+  const main = box ? { ...assess({ ...box, featured: true }, box.used ? box.condition || 'Usato' : 'Nuovo'), featured: true } : null;
+  const buyable = Boolean(main) && main.cents !== null && (box.buyNow || box.addToCart);
+  if (buyable) {
+    // Coupon della pagina prodotto: vale solo per questa offerta. Il confronto con l'avviso usa il prezzo scontato.
+    const coupon = settings.applyCoupons ? parseCoupon(product.coupon?.text, trigger.currency) : null;
+    main.couponCents = Math.max(0, Math.min(main.cents - 1, couponValueCents(coupon, main.cents)));
+    main.effectiveCents = main.cents - main.couponCents;
+    main.coupon = main.couponCents > 0 ? coupon : null;
+    if (main.suitable && main.effectiveCents <= itemCap) return main;
   }
 
-  matches.sort((a, b) => a.effectiveCents - b.effectiveCents);
-  if (matches.length === 0) {
-    const wanted = trigger.condition?.kind && trigger.condition.kind !== 'any' ? `, condizione ${describeCondition(trigger.condition)}` : '';
-    if (cheapest === null && skippedByCondition) {
-      throw new Error(`Nessuna offerta nella condizione tracciata su Keepa (${describeCondition(trigger.condition)}); ${skippedByCondition === 1 ? '1 offerta di altra condizione ignorata' : `${skippedByCondition} offerte di altra condizione ignorate`}.`);
-    }
-    const seen = cheapest === null ? `nessun prezzo leggibile${wanted}` : `migliore offerta vista ${formatMarketplacePrice(cheapest, trigger.currency)}${wanted}`;
-    const debug = cheapest === null ? await saveOfferDebug(page, trigger) : null;
-    throw new Error(`Nessuna offerta del prodotto è disponibile entro il prezzo indicato da Keepa${settings.priceTolerancePercent ? ` più ${settings.priceTolerancePercent}% di tolleranza (${formatMarketplacePrice(itemCap, trigger.currency)})` : ''} (${seen}).${debug ? ` Schermata salvata in ${debug}.` : ''}`);
+  if (!product.recognized && !box) {
+    throw new Error(`Amazon non ha mostrato la pagina del prodotto${product.pageTitle ? ` (titolo: "${product.pageTitle.slice(0, 80)}")` : ''}; nessun acquisto eseguito.`);
   }
-  return matches[0];
-}
-
-async function getCheckoutTotalCents(page, currency) {
-  const selectors = [
-    '#subtotals-marketplace-table .grand-total-price',
-    '#sc-subtotal-amount-activecart',
-    '#sc-subtotal-amount-buybox',
-    '[data-testid="grand-total"]'
-  ];
-  for (const selector of selectors) {
-    const locator = page.locator(selector).first();
-    if (await locator.count().catch(() => 0)) {
-      const value = await locator.innerText().catch(() => '');
-      const cents = extractMarketplaceMinor(value, currency);
-      if (cents !== null) return cents;
+  trigger.step?.('Leggo tutte le offerte del prodotto');
+  const offers = buyable ? [main] : [];
+  for (let pageNumber = 1; pageNumber <= 2; pageNumber += 1) {
+    const found = await loadOffers(page, trigger, productUrl, pageNumber);
+    for (const raw of found) {
+      // L'offerta in evidenza c'è anche nell'elenco: conta una volta sola, con la condizione letta nella pagina.
+      if (raw.featured && buyable) continue;
+      const offer = assess(raw, raw.featured && main ? main.heading : raw.heading);
+      if (offer.cents !== null) offers.push(offer);
     }
+    // Seconda pagina solo se la prima è piena e nessuna offerta è nella condizione dell'avviso.
+    if (found.filter((raw) => !raw.featured).length < OFFERS_PER_PAGE || offers.some((offer) => offer.suitable && offer.form)) break;
   }
-  // Checkout nuovo: l'importo che segue l'etichetta "Order Total"/"Totale ordine" nell'elemento più piccolo che la contiene.
-  const afterLabel = await page.evaluate((labelSource) => {
-    const label = new RegExp(labelSource, 'i');
-    let best = null;
-    for (const element of document.querySelectorAll('body *')) {
-      const text = (element.innerText || '').trim();
-      if (!text || text.length > 200) continue;
-      const match = text.match(label);
-      if (!match) continue;
-      const rest = text.slice(match.index + match[0].length);
-      if (!/\d/.test(rest)) continue;
-      if (!best || text.length < best.length) best = { length: text.length, rest };
-    }
-    return best ? best.rest : '';
-  }, ORDER_TOTAL_LABEL.source).catch(() => '');
-  if (afterLabel) return extractMarketplaceMinor(afterLabel, currency);
-  // Ultimo tentativo: riga che contiene solo "Totale:"/"Total:" seguita da un importo.
-  const bareTotal = await page.evaluate(() => {
-    let best = '';
-    for (const element of document.querySelectorAll('tr, li, .a-row, div')) {
-      const text = (element.innerText || '').trim();
-      if (text.length > 60) continue;
-      const match = text.match(/^(?:totale|total|gesamt|totaal|razem|summa)\s*:?\s*\n?\s*(.+)$/i);
-      if (match && /\d/.test(match[1])) best = match[1];
-    }
-    return best;
-  }).catch(() => '');
-  return bareTotal ? extractMarketplaceMinor(bareTotal, currency) : null;
+  const describe = (offer) => `${price(offer.effectiveCents)} (${[offer.heading, offer.seller].filter(Boolean).join(', ')})`;
+  const suitable = offers.filter((offer) => offer.suitable).sort((a, b) => a.effectiveCents - b.effectiveCents);
+  const chosen = suitable.find((offer) => offer.form && offer.cents <= itemCap);
+  if (chosen) {
+    logActivity('info', `Offerte di ${trigger.asin}: ${offers.length === 1 ? '1 letta' : `${offers.length} lette`}, scelta ${describe(chosen)}.`);
+    return chosen;
+  }
+
+  if (offers.length) logActivity('info', `Offerte di ${trigger.asin} lette: ${offers.slice(0, 6).map(describe).join(' · ')}${offers.length > 6 ? ` · altre ${offers.length - 6}` : ''}.`);
+  else trigger.debugHtml = await saveProductHtml(page, trigger);
+  if (offers.length && !suitable.length) {
+    throw new Error(`Nessuna offerta nella condizione tracciata su Keepa (${describeCondition(trigger.condition)}); ${offers.length === 1 ? '1 offerta di altra condizione ignorata' : `${offers.length} offerte di altra condizione ignorate`}.`);
+  }
+  const wanted = trigger.condition?.kind && trigger.condition.kind !== 'any' ? `, condizione ${describeCondition(trigger.condition)}` : '';
+  const seen = suitable.length ? `migliore offerta vista ${price(suitable[0].effectiveCents)}${wanted}` : `nessuna offerta con un prezzo leggibile${wanted}`;
+  throw new Error(`Nessuna offerta del prodotto è disponibile entro il prezzo indicato da Keepa${settings.priceTolerancePercent ? ` più ${settings.priceTolerancePercent}% di tolleranza (${price(itemCap)})` : ''} (${seen}).`);
 }
 
-const SAVE_FOR_LATER_SELECTOR = [
-  'input[name^="submit.save-for-later"]', '[data-action="save-for-later"] input', '[data-action="save-for-later"] button',
-  '[data-feature-id="save-for-later"] input', 'input[value*="per dopo" i]', 'input[value*="for later" i]',
-  'input[value*="später" i]', 'input[value*="plus tard" i]', 'input[value*="más tarde" i]', 'input[value*="voor later" i]'
-].join(', ');
-
-async function lineHasAsin(line, asin) {
-  const lineAsin = String(await line.getAttribute('data-asin').catch(() => '') || '').toUpperCase();
-  if (lineAsin) return lineAsin === asin;
-  return (await line.locator(`a[href*="${asin}"]`).count().catch(() => 0)) > 0;
-}
-
-// Sposta in "Salva per dopo" gli articoli del carrello per cui shouldMove è vero (nessun articolo viene eliminato).
-async function saveCartItemsForLater(page, shouldMove) {
+// Sposta in "Salva per dopo" le righe del carrello per cui shouldMove(riga, posizione) è vero (nessun articolo viene
+// eliminato). Restituisce il carrello aggiornato e quante righe ha spostato.
+async function saveCartItemsForLater(page, trigger, cart, shouldMove) {
+  let current = cart;
   let moved = 0;
-  for (let attempt = 0; attempt < 15; attempt += 1) {
-    const lines = page.locator('#sc-active-cart .sc-list-item');
-    const count = await lines.count().catch(() => 0);
-    let target = null;
-    for (let index = 0; index < count; index += 1) {
-      if (await shouldMove(lines.nth(index))) { target = lines.nth(index); break; }
-    }
-    if (!target) break;
-    const button = target.locator(SAVE_FOR_LATER_SELECTOR).first();
-    if (!(await button.count().catch(() => 0))) break;
-    const before = count;
-    await button.click().catch(() => {});
-    await page.waitForLoadState('domcontentloaded').catch(() => {});
-    // Attende che la riga sparisca dal carrello attivo (al massimo 4 s) invece di un'attesa fissa.
-    await page.waitForFunction((n) => document.querySelectorAll('#sc-active-cart .sc-list-item').length < n, before, { timeout: 4000 }).catch(() => {});
+  while (moved < 15) {
+    const position = current.lines.findIndex(shouldMove);
+    if (position < 0) break;
+    const reloaded = page.waitForNavigation({ waitUntil: 'commit', timeout: 25000 }).then(() => true, () => false);
+    if (!(await saveLineForLater(page, position).catch(submittedAnyway)) || !(await reloaded)) break;
+    current = await readCartPage(page, trigger);
     moved += 1;
   }
-  return moved;
+  return { cart: current, moved };
 }
 
-// Riporta a 1 la quantità dell'articolo nel carrello (es. se era già presente da un tentativo precedente).
-async function readLineQuantity(line) {
-  const select = line.locator('select[name="quantity"], select[name^="quantity"]').first();
-  if (await select.count().catch(() => 0)) return Number(await select.inputValue().catch(() => '1')) || 1;
-  const box = line.locator('input[name="quantityBox"], input[name^="quantity"]').first();
-  if (await box.count().catch(() => 0)) return Number(await box.inputValue().catch(() => '1')) || 1;
-  const stepper = line.locator('[data-a-selector="value"], .sc-quantity-stepper [aria-valuenow], [data-a-selector="inner-value"]').first();
-  if (await stepper.count().catch(() => 0)) {
-    const value = await stepper.getAttribute('aria-valuenow').catch(() => null) || await stepper.innerText().catch(() => '1');
-    return Number(String(value).replace(/\D/g, '')) || 1;
+// Riporta a 1 la quantità dell'unico articolo nel carrello: se lo stesso prodotto c'era già, Amazon somma i pezzi.
+async function setQuantityToOne(page, trigger, marketplaceUrl) {
+  await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {});
+  // Se lo script di Amazon non è ancora pronto non parte nessuna richiesta: si riprova.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const sent = page.waitForResponse((response) => response.request().method() === 'POST' && /\/cart\/ref=/.test(response.url()), { timeout: 4000 }).then((response) => response.ok(), () => false);
+    if (!(await setLineQuantityToOne(page)) || await sent) break;
   }
-  return 1;
-}
-
-async function setTargetQuantityToOne(page, trigger) {
-  const line = page.locator('#sc-active-cart .sc-list-item').first();
-  let quantity = await readLineQuantity(line);
-  if (quantity <= 1) return false;
-  const select = line.locator('select[name="quantity"], select[name^="quantity"]').first();
-  if (await select.count().catch(() => 0)) {
-    await select.selectOption('1').catch(() => {});
-  } else {
-    const box = line.locator('input[name="quantityBox"]').first();
-    if (await box.count().catch(() => 0)) {
-      await box.fill('1').catch(() => {});
-      await line.locator('[data-action="update"] input, input[value*="aggiorna" i], input[value*="update" i]').first().click().catch(() => {});
-    } else {
-      const decrement = line.locator('[data-a-selector="decrement"], [data-action="a-stepper-decrement"], button[aria-label*="diminuisci" i], button[aria-label*="decrease" i]').first();
-      for (let step = 0; step < quantity - 1 && (await decrement.count().catch(() => 0)); step += 1) {
-        await decrement.click().catch(() => {});
-        await page.waitForTimeout(800);
-      }
-    }
-  }
-  await page.waitForTimeout(1500);
-  await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
-  quantity = await readLineQuantity(page.locator('#sc-active-cart .sc-list-item').first());
+  const cart = await openCart(page, trigger, marketplaceUrl);
+  const quantity = cart.lines[0]?.quantity || 0;
   if (quantity > 1) throw new Error(`Nel carrello ci sono ${quantity} pezzi dell'articolo e non riesco a riportarli a 1; fermo prima del checkout.`);
   console.log(`[${trigger.notificationId}] Quantità nel carrello riportata a 1.`);
-  return true;
-}
-
-async function ensureSingleTargetInCart(page, trigger) {
-  const lines = page.locator('#sc-active-cart .sc-list-item');
-  const count = await lines.count().catch(() => 0);
-  if (count !== 1) throw new Error(`Il carrello non contiene un solo articolo (rilevati ${count}); fermo prima del checkout.`);
-  const targetLink = page.locator(`#sc-active-cart a[href*="${trigger.asin}"]`).first();
-  if (!(await targetLink.count().catch(() => 0))) throw new Error('Non riesco a verificare che l’unico articolo nel carrello sia l’ASIN richiesto.');
+  return cart;
 }
 
 const DEBUG_DIR_NAME = 'debug';
@@ -478,7 +361,11 @@ async function saveDebugScreenshot(page, notificationId, { fullPage = true } = {
     const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
     await mkdir(dir, { recursive: true });
     const name = `${String(notificationId).replace(/[^A-Za-z0-9._-]/g, '_')}.png`;
-    await page.screenshot({ path: path.join(dir, name), fullPage, timeout: 15000 });
+    // Solo la parte alta della pagina: una pagina prodotto intera è alta oltre 10.000 punti e, su una VPS piccola,
+    // fotografarla tutta tiene fermo il bot (e gli avvisi in coda) per decine di secondi.
+    const { width } = page.viewportSize() || { width: 1440 };
+    const height = fullPage ? await page.evaluate(() => Math.min(3000, document.documentElement.scrollHeight)) : 0;
+    await page.screenshot({ path: path.join(dir, name), timeout: 15000, ...(height ? { fullPage: true, clip: { x: 0, y: 0, width, height } } : {}) });
     // Cancellata dopo DEBUG_KEEP_DAYS giorni da cleanupDebugFiles.
     return name;
   } catch {
@@ -550,6 +437,7 @@ async function startTriggerVideo(page, trigger) {
   try {
     const recording = await startRunRecording(page, { framesDir: path.join(debugDir(), `frames-${debugFileId(trigger.notificationId)}-${Date.now()}`) });
     trigger.step = (text) => recording.step(text);
+    trigger.video = recording;
     return recording;
   } catch (error) {
     logActivity('warning', `Video dell'acquisto di ${trigger.asin} non avviato: ${error.message}`);
@@ -629,17 +517,16 @@ function outcomeStep(result) {
 
 async function runTrigger(trigger) {
   const browserContext = await getContext();
-  // Ogni avviso usa una scheda nuova, chiusa alla fine: il bot torna in attesa senza pagine Amazon aperte.
-  const page = await browserContext.newPage();
+  // Ogni avviso usa una scheda vuota, chiusa alla fine: il bot torna in attesa senza pagine Amazon aperte.
+  const page = await takeTab(browserContext);
   const recording = await startTriggerVideo(page, trigger);
   try {
     const result = await runTriggerOnPage(page, trigger);
     trigger.mark?.('conferma ordine');
     trigger.reportTimings?.();
-    if (trigger.snsFailure) {
-      // "Iscriviti e risparmia" non riuscito: schermata e riquadro d'acquisto restano collegati all'avviso.
-      result.debugImage = result.debugImage || trigger.snsFailure.image || undefined;
-      if (trigger.snsFailure.html) result.debugHtml = trigger.snsFailure.html;
+    if (trigger.snsFailed) {
+      // Pagina salvata, se c'è, per capire perché: si scarica dal pannello.
+      if (trigger.debugHtml) result.debugHtml = trigger.debugHtml;
       result.note = [result.note, '"Iscriviti e risparmia" non riuscito: acquistato con l\'acquisto singolo (motivo nel registro).'].filter(Boolean).join(' ');
     }
     if (trigger.usedSubscribe && ['ordered', 'payment_declined', 'order_unconfirmed'].includes(result.status)) {
@@ -668,23 +555,26 @@ async function runTrigger(trigger) {
     trigger.step?.(`Fermato: ${error.message.replace(/\s*Schermata salvata in [\s\S]*$/, '')}`);
     trigger.mark?.('fino allo stop');
     trigger.reportTimings?.();
+    // Nel video deve restare la pagina in cui il bot si è fermato, prima che il carrello ne prenda il posto.
+    if (trigger.addedToCart) await recording?.snap().catch(() => {});
     // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
-    error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
-    if (trigger.snsFailure?.html) error.debugHtml = trigger.snsFailure.html;
+    // (non se della pagina prodotto è stata caricata solo l'intestazione: le offerte lette sono nel registro)
+    if (!trigger.headerOnly) error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
+    if (trigger.debugHtml) error.debugHtml = trigger.debugHtml;
     // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
     if (trigger.addedToCart && !page.isClosed()) {
       trigger.step?.('Sposto l\'articolo dal carrello in "Salva per dopo"');
       try {
-        await gotoAmazon(page, `${amazonBaseUrl(trigger.marketplaceHost)}/cart`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        const cleaned = await saveCartItemsForLater(page, (line) => lineHasAsin(line, trigger.asin));
-        if (cleaned) error.message += ' Articolo spostato in "Salva per dopo".';
+        const cart = await openCart(page, trigger, amazonBaseUrl(trigger.marketplaceHost));
+        const { moved } = await saveCartItemsForLater(page, trigger, cart, (line) => line.match);
+        if (moved) error.message += ' Articolo spostato in "Salva per dopo".';
       } catch {}
     }
     throw error;
   } finally {
     // Ultima foto prima di chiudere la scheda; il video si monta dopo, senza bloccare il prossimo avviso.
     const recorded = recording ? await recording.stop().catch(() => null) : null;
-    await page.close().catch(() => {});
+    await returnTab(page);
     if (recorded) queueTriggerVideo(trigger, recorded);
   }
 }
@@ -721,34 +611,45 @@ async function gotoAmazon(page, url, options) {
   return response;
 }
 
+const SIGN_IN_URL = /\/ap\/(?:signin|mfa|cvf)|\/signin/i;
+const CHECKOUT_URL = /\/(?:checkout|gp\/buy)\//i;
+const SIGNED_OUT = /^\s*(?:hello,?\s*sign in|ciao,?\s*accedi|hallo,?\s*anmelden|bonjour,?\s*identifiez-vous|hola,?\s*identif[ií]cate|sign in|accedi|anmelden)/i;
+
+// Memoria del computer prima del giro, per il registro: su una VPS da 1 GB, dopo molte ore di attesa, il browser può
+// essere finito nella memoria su disco (swap) e ripartire piano.
+async function memoryNote() {
+  if (process.platform !== 'linux') return '';
+  const text = await readFile('/proc/meminfo', 'utf8').catch(() => '');
+  const mb = (name) => Math.round(Number((text.match(new RegExp(`^${name}:\\s+(\\d+)`, 'm')) || [])[1] || 0) / 1024);
+  return text ? ` Memoria prima del giro: ${mb('MemAvailable')} MB liberi, ${mb('SwapTotal') - mb('SwapFree')} MB su disco (swap).` : '';
+}
+
 async function runTriggerOnPage(page, trigger) {
   const marketplaceUrl = amazonBaseUrl(trigger.marketplaceHost);
   const affiliateTag = affiliateTagFor(settings.affiliateTags, trigger.marketplaceHost);
-  const offersUrl = `${marketplaceUrl}/dp/${trigger.asin}?aod=1&psc=1${affiliateTag ? `&tag=${encodeURIComponent(affiliateTag)}` : ''}`;
+  const productUrl = `${marketplaceUrl}/dp/${trigger.asin}?psc=1${affiliateTag ? `&tag=${encodeURIComponent(affiliateTag)}` : ''}`;
   // Tempi di ogni fase, riportati nel registro per capire dove si perde tempo.
   const startedAt = Date.now();
   let lastMark = startedAt;
   const phases = [];
+  const seconds = (from) => `${((Date.now() - from) / 1000).toFixed(1)}s`;
+  const memory = memoryNote();
   trigger.mark = (label) => {
-    const now = Date.now();
-    phases.push(`${label} ${((now - lastMark) / 1000).toFixed(1)}s`);
-    lastMark = now;
+    phases.push(`${label} ${seconds(lastMark)}`);
+    lastMark = Date.now();
   };
-  trigger.reportTimings = () => logActivity('info', `Tempi per ${trigger.asin}: ${phases.join(' · ')} · totale ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
-  trigger.step?.(`Avviso ${trigger.asin}: apro la pagina del prodotto con tutte le offerte`);
-  await gotoAmazon(page, offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-  trigger.mark('apertura pagina');
-  trigger.step?.('Controllo l\'account Amazon e leggo il titolo del prodotto');
+  trigger.reportTimings = async () => logActivity('info', `Tempi per ${trigger.asin}: ${phases.join(' · ')} · totale ${seconds(startedAt)}${trigger.finalClick ? ` (clic finale dopo ${trigger.finalClick})` : ''}.${await memory}`);
+  trigger.step?.(`Avviso ${trigger.asin}: apro la pagina del prodotto`);
+  let product = await openProduct(page, trigger, productUrl);
 
-  if (/\/ap\/signin|\/signin/i.test(page.url())) throw new Error('Sessione Amazon non autenticata; esegui npm run login.');
+  if (SIGN_IN_URL.test(page.url())) throw new Error('Sessione Amazon non autenticata; esegui npm run login.');
   if (amazonMarketplaceFromUrl(page.url()) !== trigger.marketplaceHost) throw new Error('Navigazione fuori dal marketplace indicato dall’avviso Keepa; nessun acquisto eseguito.');
 
-  const accountLabel = await page.locator('#nav-link-accountList-nav-line-1').first().innerText({ timeout: 3000 }).catch(() => '');
-  const signedOut = /^\s*(?:hello,?\s*sign in|ciao,?\s*accedi|hallo,?\s*anmelden|bonjour,?\s*identifiez-vous|hola,?\s*identif[ií]cate|sign in|accedi|anmelden)/i.test(accountLabel);
-  trigger.accountName = accountLabel.trim().replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '');
-  if (!signedOut && accountLabel.trim()) {
-    await recordAmazonMarket(trigger.marketplaceHost, accountLabel.trim().replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '')).catch(() => {});
-  }
+  // Prima di fermarsi perché non risulta l'accesso, si ricontrolla sulla pagina intera.
+  if (SIGNED_OUT.test(product.account) && product.stopped && settings.autoBuy) product = await openProduct(page, trigger, productUrl, { wholePage: true });
+  const signedOut = SIGNED_OUT.test(product.account);
+  trigger.accountName = product.account.replace(/^(?:ciao|hello|hallo|bonjour|hola)\s*[,!:\-]?\s*/i, '');
+  if (!signedOut && product.account) recordAmazonMarket(trigger.marketplaceHost, trigger.accountName).catch(() => {});
   if (signedOut) {
     await forgetAmazonMarket(trigger.marketplaceHost).catch(() => {});
     const message = `Non risulti collegato ad Amazon su ${trigger.marketplaceHost}: premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e accedi.`;
@@ -757,166 +658,207 @@ async function runTriggerOnPage(page, trigger) {
     trigger.step?.(`Attenzione: non collegato ad Amazon su ${trigger.marketplaceHost}, continuo solo come prova`);
   }
 
-  // Su una VPS lenta il titolo può comparire dopo qualche secondo.
-  let productTitle = (await page.locator('#productTitle').first().innerText({ timeout: 10000 }).catch(() => '')).trim()
-    || (await page.title().catch(() => '')).replace(/\s*[:|-]\s*Amazon\.[a-z.]+.*$/i, '').replace(/^Amazon\.[a-z.]+\s*[:|-]\s*/i, '').trim();
+  let productTitle = product.title
+    || product.pageTitle.replace(/\s*[:|-]\s*Amazon\.[a-z.]+.*$/i, '').replace(/^Amazon\.[a-z.]+\s*[:|-]\s*/i, '').trim();
   trigger.productTitle = productTitle.slice(0, 200);
-  trigger.mark('account e titolo');
-  trigger.step?.('Leggo le offerte: condizione, prezzo e spedizione');
-  const offer = await detectOffer(page, trigger);
+  trigger.mark('pagina prodotto');
+  trigger.step?.('Controllo condizione e prezzo dell\'offerta');
+  let offer = await detectOffer(page, trigger, product, productUrl);
+  // Dopo un tentativo non riuscito: pagina riaperta e offerta riletta, solo per l'acquisto singolo.
+  const reopenProduct = async () => {
+    const reopened = await openProduct(page, trigger, productUrl, { subscribe: false });
+    const reread = await detectOffer(page, trigger, reopened, productUrl);
+    trigger.offerCents = reread.cents;
+    return { product: reopened, offer: reread };
+  };
   trigger.offerCents = offer.cents;
-  trigger.mark('lettura offerte');
+  trigger.mark('offerte');
   console.log(`[${trigger.notificationId}] Offerta su ${trigger.marketplaceHost}: ${formatMarketplacePrice(offer.cents, trigger.currency)} entro il prezzo dell’avviso Keepa (condizione ${describeCondition(trigger.condition)}).`);
 
   if (!settings.autoBuy) return { status: 'dry_run', offerCents: offer.cents };
 
-  // "Iscriviti e risparmia": se per l'offerta in evidenza costa meno dell'acquisto singolo (ed è entro i limiti),
-  // si sceglie l'abbonamento con frequenza 6 mesi (annullato dopo l'ordine solo se SUBSCRIBE_CANCEL=true).
-  if (offer.coupon && offer.featured) {
-    logActivity('info', `Coupon trovato per ${trigger.asin}: ${offer.coupon.text} (prezzo con coupon ${formatMarketplacePrice(offer.effectiveCents, trigger.currency)}).`);
-    trigger.step?.('Attivo il coupon della pagina');
-    await applyCoupon(page, trigger);
-  }
-  let usedSubscribe = false;
-  trigger.mark?.('coupon');
-  if (settings.subscribeSave && !offer.featured) {
-    logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: non provato, l'offerta scelta non è quella in evidenza (Buy Box).`);
-  }
-  if (!settings.subscribeSave) logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: disattivato nel pannello.`);
-  if (settings.subscribeSave && offer.featured) {
-    trigger.step?.('Confronto il prezzo di "Iscriviti e risparmia" con l\'acquisto singolo');
-    const sns = await trySubscribeAndSave(page, trigger, offer, offersUrl);
-    if (sns === 'used') {
-      usedSubscribe = true;
-      trigger.usedSubscribe = true;
-    } else if (sns === 'fallback') {
-      trigger.step?.('"Iscriviti e risparmia" non riuscito: ricarico la pagina per l\'acquisto singolo');
-      await gotoAmazon(page, offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      const again = await detectOffer(page, trigger);
-      Object.assign(offer, { card: again.card, cents: again.cents, effectiveCents: again.effectiveCents, couponCents: again.couponCents });
+  let cart = null;
+  let cartTitle = '';
+  // Già al checkout con solo questo articolo, senza passare dal carrello.
+  let direct = false;
+  const inCart = (offerAdded) => Boolean(cart?.lines.some((line) => line.match
+    && (!offerAdded.frequency || line.subscription || Math.abs(line.cents - offerAdded.cents) <= 2)));
+
+  // "Iscriviti e risparmia", se costa meno: l'abbonamento (consegna ogni 6 mesi) va nel carrello come le altre offerte.
+  const subscription = await subscriptionOffer(page, trigger, offer, product);
+  if (subscription) {
+    const price = (cents) => formatMarketplacePrice(cents, trigger.currency);
+    trigger.step?.(`"Iscriviti e risparmia" costa meno (${price(subscription.cents)}): lo aggiungo al carrello con consegna ogni ${subscription.frequency}`);
+    await addToCart(page, trigger, subscription);
+    const answer = new URL(page.url()).pathname;
+    if (!/^\/cart\b/i.test(answer)) {
+      // Di solito Amazon risponde con il carrello. Un'altra pagina può essere già il checkout; altrimenti si salva, per
+      // capire che cosa ha risposto.
+      direct = await atCheckout(page);
+      if (!direct) trigger.debugHtml = await saveDebugHtml(page, trigger, ['#a-page', 'body']);
     }
+    if (!direct) {
+      trigger.step?.('Apro il carrello e controllo che ci sia solo questo articolo');
+      cart = await openCart(page, trigger, marketplaceUrl);
+    }
+    if (direct || inCart(subscription)) {
+      logActivity('info', `Ordine di ${trigger.asin}: "Iscriviti e risparmia" a ${price(subscription.cents)} invece di ${price(offer.effectiveCents)}, consegna ogni ${subscription.frequency}.`);
+      offer = subscription;
+      trigger.offerCents = offer.cents;
+      trigger.usedSubscribe = true;
+    } else {
+      trigger.snsFailed = true;
+      logActivity('warning', `Iscriviti e risparmia per ${trigger.asin} non riuscito (Amazon ha risposto con la pagina ${answer} e l'abbonamento non è nel carrello): procedo con l'acquisto singolo a ${price(offer.effectiveCents)}.`);
+      trigger.step?.('"Iscriviti e risparmia" non riuscito: riapro la pagina per l\'acquisto singolo');
+      ({ product, offer } = await reopenProduct());
+    }
+    trigger.mark('iscriviti e risparmia');
   }
 
-  trigger.mark('iscriviti e risparmia');
-  // Tetto del totale: prezzo dell'offerta + spedizione accettata (mai meno del prezzo dell'avviso Keepa).
-  const { shippingAllowance, allowanceRule } = computeShippingAllowance(offer, trigger.currency);
-  // Con il coupon il tetto usa il prezzo scontato: se il coupon non viene applicato, il totale lo supera e ci si ferma.
-  const totalCap = Math.max(trigger.maxTotalCents, (offer.effectiveCents ?? offer.cents) + shippingAllowance);
-  const capText = (total) => `${formatMarketplacePrice(total, trigger.currency)} (articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione e altri costi ${formatMarketplacePrice(Math.max(0, total - offer.cents), trigger.currency)}) oltre il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)} (spedizione accettata fino a ${formatMarketplacePrice(shippingAllowance, trigger.currency)}, ${allowanceRule})`;
-  let cartTitle = '';
+  if (!trigger.usedSubscribe && offer.coupon) {
+    logActivity('info', `Coupon trovato per ${trigger.asin}: ${offer.coupon.text} (prezzo con coupon ${formatMarketplacePrice(offer.effectiveCents, trigger.currency)}).`);
+    trigger.step?.('Attivo il coupon della pagina');
+    trigger.couponUnsure = !(await applyCoupon(page, trigger, productUrl, product));
+    trigger.mark('coupon');
+  }
 
   // Percorso veloce: l'offerta scelta è quella in evidenza (Buy Box) → "Compra ora" porta direttamente
   // al checkout con solo questo articolo, senza passare dal carrello.
-  const buyNowResult = !usedSubscribe && offer.featured && settings.buyNowFastPath ? await tryBuyNow(page, trigger) : 'skipped';
-  const usedBuyNow = buyNowResult === 'used';
-  if (!usedBuyNow && buyNowResult === 'fallback') {
-    // "Compra ora" premuto ma non utilizzabile: si ricarica la pagina offerte e si rilegge l'offerta.
-    trigger.step?.('"Compra ora" non utilizzabile: ricarico la pagina offerte');
-    await gotoAmazon(page, offersUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    const again = await detectOffer(page, trigger);
-    offer.card = again.card;
+  if (!trigger.usedSubscribe && offer.featured && product.box?.buyNow && settings.buyNowFastPath) {
+    const outcome = await tryBuyNow(page, trigger);
+    direct = outcome === 'used';
+    if (outcome === 'fallback') {
+      // "Compra ora" premuto ma non utilizzabile: si ricarica la pagina e si rilegge l'offerta.
+      trigger.step?.('"Compra ora" non utilizzabile: ricarico la pagina e uso il carrello');
+      ({ product, offer } = await reopenProduct());
+    }
   }
-  if (!usedBuyNow && !usedSubscribe) {
-    let addButton = offer.card.getByRole('button', { name: ADD_TO_CART_NAME }).first();
-    if (!(await addButton.count().catch(() => 0))) addButton = offer.card.locator('input[name="submit.addToCart"], #add-to-cart-button').first();
-    if (offer.featured && !(await addButton.isVisible().catch(() => false))) {
-      // Pannello offerte chiuso (coupon / Compra ora): si usa il pulsante principale della pagina prodotto.
-      const main = page.locator('#add-to-cart-button, input[name="submit.add-to-cart"]').first();
-      if (await main.isVisible().catch(() => false)) addButton = main;
+  const { totalCap, capText } = totalLimit(trigger, offer);
+  if (!direct) {
+    if (!trigger.usedSubscribe) {
+      trigger.step?.('Aggiungo al carrello');
+      await addToCart(page, trigger, offer);
+      trigger.step?.('Apro il carrello e controllo che ci sia solo questo articolo');
+      cart = await openCart(page, trigger, marketplaceUrl);
+      if (offer.featured && !inCart(offer)) {
+        logActivity('info', `Ordine di ${trigger.asin}: l'articolo non risulta nel carrello, riprovo con il pulsante della pagina.`);
+        await openProduct(page, trigger, productUrl, { wholePage: true });
+        await page.locator(ADD_TO_CART).filter({ visible: true }).first().click({ timeout: 10000 });
+        // Attende la conferma "Aggiunto al carrello".
+        await page.waitForSelector('[id*="added-to-cart"]:visible, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #sw-atc-details-single-container, #attachDisplayAddBaseAlert:visible, #huc-v2-order-row-confirm-text', { timeout: 8000 }).catch(() => {});
+        cart = await openCart(page, trigger, marketplaceUrl);
+      }
     }
-    if (!(await addButton.count().catch(() => 0))) throw new Error('Nessun pulsante Aggiungi al carrello riconosciuto dentro l’offerta; nessun ordine eseguito.');
-    trigger.step?.('Aggiungo al carrello');
-    await addButton.click();
-    trigger.addedToCart = true;
-    // Attende la conferma "Aggiunto al carrello" (al massimo 5 s) invece di un'attesa fissa.
-    await page.waitForSelector('[id*="added-to-cart"]:visible, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #sw-atc-details-single-container, #attachDisplayAddBaseAlert:visible, #huc-v2-order-row-confirm-text', { timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(300);
-    trigger.step?.('Apro il carrello e controllo che ci sia solo questo articolo');
-    await gotoAmazon(page, `${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    // Altri articoli rimasti nel carrello (es. tentativi precedenti): spostati in "Salva per dopo".
-    const movedAway = await saveCartItemsForLater(page, async (line) => !(await lineHasAsin(line, trigger.asin)));
-    if (movedAway) {
-      console.log(`[${trigger.notificationId}] ${movedAway} altri articoli spostati dal carrello in "Salva per dopo".`);
-      await gotoAmazon(page, `${marketplaceUrl}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (!cart.single) {
+      // Altri articoli rimasti nel carrello (es. tentativi precedenti): spostati in "Salva per dopo". Resta solo la prima
+      // riga di questo articolo, l'ultima aggiunta: lo stesso prodotto può avere più righe, per esempio con e senza abbonamento.
+      const cleaned = await saveCartItemsForLater(page, trigger, cart, (line, position) => position > 0 || !line.match);
+      cart = cleaned.cart;
+      if (cleaned.moved) console.log(`[${trigger.notificationId}] ${cleaned.moved} altri articoli spostati dal carrello in "Salva per dopo".`);
+      if (cart.lines.length !== 1) throw new Error(`Il carrello non contiene un solo articolo (rilevati ${cart.lines.length}); fermo prima del checkout.`);
+      if (!cart.lines[0].match) throw new Error('Non riesco a verificare che l’unico articolo nel carrello sia l’ASIN richiesto.');
+      if (cart.lines[0].quantity > 1) {
+        trigger.step?.('Imposto la quantità a 1 e controllo il totale del carrello');
+        cart = await setQuantityToOne(page, trigger, marketplaceUrl);
+      }
     }
-    await ensureSingleTargetInCart(page, trigger);
     // Titolo come appare nel carrello (appena verificato): serve per riconoscere l'articolo nel checkout.
-    cartTitle = (await page.locator('#sc-active-cart .sc-list-item .sc-product-title, #sc-active-cart .sc-list-item .a-truncate-full, #sc-active-cart .sc-list-item a[href*="/dp/"] span').first()
-      .textContent({ timeout: 3000 }).catch(() => '') || '').trim();
+    cartTitle = cart.lines[0]?.title || '';
     if (!productTitle && cartTitle) {
       productTitle = cartTitle;
       trigger.productTitle = cartTitle.slice(0, 200);
     }
-    trigger.step?.('Imposto la quantità a 1 e controllo il totale del carrello');
-    await setTargetQuantityToOne(page, trigger);
-
-    const cartTotal = await getCheckoutTotalCents(page, trigger.currency);
+    const cartTotal = firstAmount(cart.totals, trigger.currency);
     if (cartTotal === null) throw new Error('Totale carrello non riconoscibile; fermo prima del checkout.');
     if (cartTotal > totalCap) throw new Error(`Totale carrello ${capText(cartTotal)}.`);
+    trigger.mark('carrello');
 
-    const checkoutButton = page.locator('input[name="proceedToRetailCheckout"], #sc-buy-box-ptc-button, button').filter({ hasText: /procedi all.acquisto|procedi all.ordine|proceed to checkout|zur kasse|passer (?:la commande|à la caisse)|tramitar pedido|proceder al pago|afrekenen|przejdź do kasy|gå till kassan/i }).first();
-    if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
     trigger.step?.('Premo "Procedi all\'ordine"');
-    await checkoutButton.click();
+    const cartUrl = page.url();
+    if (!(await submitCart(page).catch(submittedAnyway))) {
+      const checkoutButton = page.locator('#sc-buy-box-ptc-button, button, input[type="submit"]').filter({ hasText: /procedi all.acquisto|procedi all.ordine|proceed to checkout|zur kasse|passer (?:la commande|à la caisse)|tramitar pedido|proceder al pago|afrekenen|przejdź do kasy|gå till kassan/i }).first();
+      if (!(await checkoutButton.count().catch(() => 0))) throw new Error('Pulsante checkout non riconosciuto; articolo lasciato nel carrello.');
+      await checkoutButton.click();
+    }
+    trigger.video?.release();
+    await leavePage(page, cartUrl, 30000);
   }
   trigger.step?.('Attendo il riepilogo del checkout');
-  await page.waitForLoadState('domcontentloaded').catch(() => {});
+  trigger.video?.hold();
   // Pagine intermedie ("Ti serve altro?" / "Need anything else?", offerte aggiuntive): si prosegue al checkout.
   const CONTINUE_TEXT = /continue to checkout|proceed to checkout|procedi al checkout|continua (?:al|con il) checkout|procedi all.ordine|weiter zur kasse|zur kasse gehen|continuer vers (?:le paiement|la caisse)|passer (?:à la caisse|la commande)|continuar (?:con el pago|al pago)|tramitar pedido|doorgaan naar afrekenen|przejdź do kasy|fortsätt till kassan|no,? thanks|no,? grazie|nein,? danke|non,? merci|no,? gracias/i;
-  for (let step = 0; step < 3; step += 1) {
-    await page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: step === 0 ? 15000 : 20000 }).catch(() => {});
-    if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) break;
+  const checkoutDeadline = Date.now() + 45000;
+  let checkout;
+  let submit;
+  for (let pressed = 0, waited = false; ;) {
+    checkout = await readCheckout(page, { asin: trigger.asin, placeOrder: PLACE_ORDER_SELECTOR, totalLabel: ORDER_TOTAL_LABEL,
+      timeout: Math.max(0, checkoutDeadline - Date.now()), otherAfter: waited ? 12000 : 3000 });
+    submit = await findFinalButton(page, checkout.button);
+    if (submit || SIGN_IN_URL.test(page.url()) || Date.now() >= checkoutDeadline) break;
     const next = page.locator('input[type="submit"], button, a.a-button-text, span.a-button-inner, a').filter({ hasText: CONTINUE_TEXT }).first();
     const nextByRole = page.getByRole('button', { name: CONTINUE_TEXT }).first();
     const target = (await nextByRole.count().catch(() => 0)) ? nextByRole : next;
-    if (!(await target.count().catch(() => 0))) break;
-    logActivity('info', `Checkout di ${trigger.asin}: pagina intermedia di Amazon, premo "Continua al checkout".`);
-    await target.click().catch(() => {});
-    await page.waitForLoadState('domcontentloaded').catch(() => {});
+    if (pressed < 3 && await target.count().catch(() => 0)) {
+      pressed += 1;
+      waited = false;
+      logActivity('info', `Checkout di ${trigger.asin}: pagina intermedia di Amazon, premo "Continua al checkout".`);
+      const currentUrl = page.url();
+      await target.click({ timeout: 10000 }).catch(() => {});
+      await Promise.race([leavePage(page, currentUrl, 8000), page.waitForSelector(PLACE_ORDER_SELECTOR, { timeout: 8000 }).catch(() => {})]);
+    } else if (waited) break;
+    else waited = true;
   }
-  await page.waitForTimeout(500);
+  // Gli script del checkout devono essere pronti prima del clic finale: si aspetta in parallelo ai controlli, al massimo 3 secondi.
+  const scriptsReady = page.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
 
-  trigger.mark(usedBuyNow ? 'compra ora → checkout' : usedSubscribe ? 'iscriviti → checkout' : 'carrello → checkout');
+  trigger.mark('checkout');
   trigger.step?.('Checkout: controllo articolo, totale e spedizione');
-  if (/\/ap\/signin|\/signin|\/ap\/mfa|\/ap\/cvf/i.test(page.url())) {
+  if (SIGN_IN_URL.test(page.url())) {
     throw new Error(`Al checkout Amazon chiede di confermare la password; nessun ordine inviato. Premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e conferma la password (spunta "Resta connesso").`);
   }
   if (amazonMarketplaceFromUrl(page.url()) !== trigger.marketplaceHost) throw new Error('Checkout fuori dal marketplace indicato dall’avviso Keepa; ordine non inviato.');
-  const summaryText = normalizeText(await page.locator('body').innerText().catch(() => ''));
-  // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, ASIN nell'HTML o titolo del prodotto.
-  const hasLink = await page.locator(`a[href*="${trigger.asin}"], [data-asin="${trigger.asin}"]`).count().catch(() => 0);
-  const hasAsin = hasLink || (await page.content().catch(() => '')).includes(trigger.asin);
+  if (!submit) throw new Error(direct
+    ? 'Pulsante finale non riconosciuto; ordine non inviato.'
+    : 'Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
+  // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, titolo del prodotto o ASIN nell'HTML.
+  const summaryText = normalizeText(checkout.summary);
   const titleMatches = (title) => {
     const key = normalizeText(title).slice(0, 25);
     return key.length >= 12 && summaryText.includes(key);
   };
-  const hasTitle = titleMatches(productTitle) || titleMatches(cartTitle);
-  if (!hasAsin && !hasTitle) {
-    // Solo sul vero riepilogo (c'è il pulsante finale): il carrello appena verificato contiene solo questo ASIN,
-    // quindi si procede con i controlli sul totale. Su qualsiasi altra pagina ci si ferma.
-    if (!(await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0))) {
-      throw new Error('Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
-    }
-    logActivity('warning', usedBuyNow || usedSubscribe
+  const recognized = checkout.hasLink || titleMatches(productTitle) || titleMatches(cartTitle)
+    || (await page.content().catch(() => '')).includes(trigger.asin);
+  if (!recognized) {
+    // Sul vero riepilogo (c'è il pulsante finale) si procede con i controlli sul totale: il carrello appena verificato
+    // contiene solo questo ASIN, e il percorso diretto acquista solo l'articolo della pagina prodotto.
+    logActivity('warning', direct
       ? `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il percorso diretto acquista solo l'articolo della pagina prodotto.`
       : `Checkout di ${trigger.asin}: articolo non riconoscibile nel riepilogo, procedo perché il carrello verificato contiene solo questo ASIN.`);
   }
-  const finalTotal = await getCheckoutTotalCents(page, trigger.currency);
+  await scriptsReady;
+  // Totale letto un istante prima del clic (se Amazon lo sta aggiornando si riprova per qualche secondo).
+  let finalTotal = await readTotalCents(page, trigger.currency, ORDER_TOTAL_LABEL);
+  for (let attempt = 0; finalTotal === null && attempt < 6; attempt += 1) {
+    await page.waitForTimeout(500);
+    finalTotal = await readTotalCents(page, trigger.currency, ORDER_TOTAL_LABEL);
+  }
   if (finalTotal === null) throw new Error('Totale finale non riconoscibile; ordine non inviato.');
   if (finalTotal > totalCap) throw new Error(`Totale finale ${capText(finalTotal)}.`);
+  // Coupon non confermato: se il prezzo intero supera quello dell'avviso, lo sconto deve vedersi nel totale (il margine
+  // accettato per la spedizione non deve coprire un coupon mancante).
+  if (trigger.couponUnsure && offer.cents > trigger.itemCapCents && finalTotal >= offer.cents) {
+    throw new Error(`Il coupon non risulta applicato: totale ${formatMarketplacePrice(finalTotal, trigger.currency)} invece di circa ${formatMarketplacePrice(offer.effectiveCents, trigger.currency)}; ordine non inviato.`);
+  }
   if (finalTotal > offer.cents) {
     console.log(`[${trigger.notificationId}] Totale ${formatMarketplacePrice(finalTotal, trigger.currency)}: articolo ${formatMarketplacePrice(offer.cents, trigger.currency)} + spedizione ${formatMarketplacePrice(finalTotal - offer.cents, trigger.currency)}, entro il tetto di ${formatMarketplacePrice(totalCap, trigger.currency)}.`);
   }
 
-  let submit = page.locator(PLACE_ORDER_SELECTOR).first();
-  if (!(await submit.count().catch(() => 0)) && /\/(?:checkout|gp\/buy)\//i.test(page.url())) {
-    // Ripiego per testo, solo dentro il checkout (sulla pagina prodotto "Compra ora" ha un altro significato).
-    submit = page.locator('input[type="submit"], button, span.a-button-inner').filter({ hasText: PLACE_ORDER_TEXT }).first();
-    if (!(await submit.count().catch(() => 0))) submit = page.getByRole('button', { name: PLACE_ORDER_TEXT }).first();
-  }
-  if (!(await submit.count().catch(() => 0))) throw new Error('Pulsante finale non riconosciuto; ordine non inviato.');
   trigger.step?.(`Totale ${formatMarketplacePrice(finalTotal, trigger.currency)} entro il limite: premo il pulsante finale per ordinare`);
-  await submit.click();
+  // Senza aspettare la risposta di Amazon (noWaitAfter): nel video la foto del riepilogo si scatta subito dopo il clic.
+  await submit.click({ noWaitAfter: true });
+  trigger.finalClick = seconds(startedAt);
+  trigger.mark('controlli e clic finale');
+  trigger.video?.release();
   trigger.step?.('Attendo la conferma dell\'ordine');
 
   // Dopo il clic finale Amazon può impiegare parecchi secondi (soprattutto su una VPS lenta):
@@ -928,14 +870,15 @@ async function runTriggerOnPage(page, trigger) {
   let deadline = Date.now() + 45000;
   let verifyNotified = false;
   while (Date.now() < deadline) {
-    await page.waitForTimeout(700);
-    const declined = await handleDeclinedPayment(page);
+    await page.waitForTimeout(500);
+    const body = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
+    const declined = await handleDeclinedPayment(page, body);
     if (declined) {
       console.warn(`[${trigger.notificationId}] Ordine ${declined.orderId || ''} creato ma pagamento rifiutato dalla banca: ${declined.saved ? 'salvato con "completa più tardi"' : 'pulsante "completa più tardi" non trovato'}. Completa o annulla l’ordine su Amazon.`);
       return { status: 'payment_declined', orderId: declined.orderId, saved: declined.saved, offerCents: offer.cents, finalTotalCents: finalTotal };
     }
     const url = page.url();
-    const text = normalizeText(await page.locator('body').innerText({ timeout: 2000 }).catch(() => ''));
+    const text = normalizeText(body);
     if (!verifyNotified && (VERIFY_TEXT.test(text) || /\/(?:cpe|ap)\/.*(?:3ds|verif|challenge|authenticat)/i.test(url))) {
       verifyNotified = true;
       deadline = Math.max(deadline, Date.now() + 180000);
@@ -973,12 +916,9 @@ async function orderInHistory(page, trigger) {
   }
 }
 
-// Coupon "Applica coupon da 2 €" / "Risparmia il 10% con coupon" nella pagina prodotto.
-const COUPON_TEXT = /coupon|cupón|cupon|gutschein|bon de réduction/i;
-async function readCoupon(page, currency) {
-  const box = page.locator('#promoPriceBlockMessage_feature_div, #vpcButton, [id*="couponText"], [id*="coupon" i]').filter({ hasText: COUPON_TEXT }).first();
-  if (!(await box.count().catch(() => 0))) return null;
-  const text = (await box.innerText({ timeout: 1000 }).catch(() => '')).replace(/\s+/g, ' ');
+// Coupon "Applica coupon 2 €" / "Applica coupon 10%" nella pagina prodotto.
+function parseCoupon(text, currency) {
+  if (!text) return null;
   const percent = text.match(/(\d{1,2}(?:[.,]\d{1,2})?)\s*%/);
   if (percent) return { percent: Number(percent[1].replace(',', '.')), text: text.slice(0, 120) };
   const amount = extractMarketplaceMinor(text, currency);
@@ -990,22 +930,31 @@ function couponValueCents(coupon, priceCents) {
   return coupon.cents ? coupon.cents : Math.floor(priceCents * coupon.percent / 100);
 }
 
-// Spunta la casella del coupon (se non è già applicato). Restituisce true se risulta applicato.
-async function applyCoupon(page, trigger) {
-  const box = page.locator('#promoPriceBlockMessage_feature_div, #vpcButton, [id*="couponText"], [id*="coupon" i]').filter({ hasText: COUPON_TEXT }).first();
-  if (!(await box.count().catch(() => 0))) return false;
-  const already = /applicato|applied|angewendet|appliqué|aplicado|toegepast|zastosowan|tillämpad/i.test(await box.innerText({ timeout: 1000 }).catch(() => ''));
-  if (already) return true;
-  const checkbox = box.locator('input[type="checkbox"], label, .a-checkbox, a').first();
-  await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
-  await page.keyboard.press('Escape').catch(() => {});
-  await (await checkbox.count().catch(() => 0) ? checkbox : box).click({ timeout: 5000 }).catch(() => {});
-  await page.waitForTimeout(1200);
-  const applied = /applicato|applied|angewendet|appliqué|aplicado|toegepast|zastosowan|tillämpad/i.test(await box.innerText({ timeout: 1000 }).catch(() => ''))
-    || await box.locator('input[type="checkbox"]:checked').count().catch(() => 0) > 0;
+// Attiva il coupon, se non è già applicato. Restituisce true se Amazon lo conferma.
+async function applyCoupon(page, trigger, productUrl, product) {
+  let { coupon } = product;
+  if (!coupon.applied && coupon.request) {
+    coupon = { ...coupon, applied: await redeemCoupon(page, coupon.request) };
+  } else if (!coupon.applied) {
+    // Richiesta di Amazon non trovata nella pagina: si spunta la casella, a pagina completa perché servono i suoi script.
+    coupon = (await openProduct(page, trigger, productUrl, { wholePage: true })).coupon;
+    if (coupon && !coupon.applied) {
+      await page.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
+      await page.locator(`[${COUPON_ATTR}] input[type="checkbox"]`).first().evaluate((checkbox) => checkbox.click(), undefined, { timeout: 5000 }).catch(() => {});
+      // Amazon lo attiva con una richiesta a parte: si aspetta la conferma, al massimo 6 secondi.
+      for (let wait = 0; !coupon?.applied && wait < 15; wait += 1) {
+        await page.waitForTimeout(400);
+        coupon = await readCoupon(page);
+      }
+    }
+    // Se il clic ha portato altrove (es. alla pagina di accesso), si torna al prodotto.
+    if (!page.url().includes(trigger.asin)) await openProduct(page, trigger, productUrl);
+  }
+  trigger.video?.release();
+  const applied = Boolean(coupon?.applied);
   logActivity(applied ? 'success' : 'warning', applied
     ? `Coupon applicato per ${trigger.asin}.`
-    : `Coupon per ${trigger.asin} non confermato: il controllo sul totale del checkout verificherà lo sconto.`);
+    : `Coupon per ${trigger.asin} non confermato: lo sconto si controlla sul totale del checkout.`);
   return applied;
 }
 
@@ -1015,251 +964,6 @@ function saveProductHtml(page, trigger) {
 }
 
 const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
-// Testo del pulsante che conferma l'iscrizione: "Iscriviti ora", "Subscribe now"… oppure la sola parola
-// ("Subscribe", "Iscriviti"), mai frasi più lunghe come "Iscriviti e risparmia".
-const SNS_SUBMIT = /iscriviti (?:ora|adesso)|abbonati ora|subscribe now|set up now|configura ora|imposta ora|jetzt abonnieren|abonnieren|s.abonner maintenant|suscribirse ahora|suscríbete ahora|nu abonneren|subskrybuj teraz|prenumerera nu|^(?:subscribe|iscriviti|abbonati|s.abonner|suscribirse|suscríbete|abonneren|subskrybuj|prenumerera)$/i;
-// Lo stesso pulsante riconosciuto dall'id di Amazon, in qualsiasi lingua (<button> o <input> dentro il riquadro del pulsante).
-const SNS_SUBMIT_BUTTONS = '[id="rcx-subscribe-submit-button"] button, [id="rcx-subscribe-submit-button"] input, [data-action="sns-submit-btn-declarative"] button, [data-action="sns-submit-btn-declarative"] input';
-// "6 mesi" in un'opzione di frequenza ("Ogni 6 mesi", "Every 6 months", "Alle 6 Monate"…), ma non "16 mesi".
-const SIX_MONTHS = /(?:^|\D)6\s*(?::e\s*)?(?:mesi|months?|monate?|mois|meses|maanden|miesi\w*|månad\w*)/i;
-// Durata di un'opzione di frequenza: numero (facoltativo) + settimane o mesi.
-const FREQUENCY_STEP = /(\d+)?\s*(?::e\s*)?(settiman\w*|weeks?|wochen?|semaines?|semanas?|weken|tygod\w*|veck\w*|mes[ei]|months?|monate?|mois|meses|maanden|maand|miesi\w*|miesiąc\w*|månad\w*)/i;
-// Pulsanti da non premere mai al posto di "Iscriviti ora" (anche "Aggiungi l'iscrizione al carrello").
-const SNS_EXCLUDE = new RegExp(`${ADD_TO_CART_NAME.source}|carrello|cart|basket|warenkorb|einkaufswagen|panier|cesta|carrito|winkelwagen|koszyk|kundvagn|compra ora|buy now|jetzt kaufen|acheter maintenant|comprar ahora|nu kopen|kup teraz|köp nu|prime|lista|list`, 'i');
-const SNS_ROW_ATTR = 'data-keepa-sns-row';
-const SNS_SUBMIT_ATTR = 'data-keepa-sns-submit';
-const SNS_FREQUENCY_ATTR = 'data-keepa-sns-frequency';
-
-// Trova la riga "Iscriviti e risparmia" visibile del riquadro d'acquisto (accordion di Amazon) e la marca con
-// SNS_ROW_ATTR. Restituisce { id, active } oppure null; active = riga già scelta o comandi già visibili.
-async function markSubscribeRow(page) {
-  return page.evaluate(({ label, submit, step, attr, buttons }) => {
-    // (definite qui dentro: le funzioni passate a evaluate non vedono il codice del bot)
-    const shown = (el) => Boolean(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto
-    // (cercato prima nello stesso pulsante: Amazon ripete gli stessi id in righe diverse); per <button> il suo testo.
-    const labelOf = (el) => {
-      const near = el.closest('.a-button');
-      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      const byIds = ids.map((id) => ((near && [...near.querySelectorAll('[id]')].find((item) => item.id === id)) || document.getElementById(id) || {}).textContent || '').join(' ');
-      const own = el.tagName === 'BUTTON' ? el.textContent : el.value;
-      return String(el.getAttribute('aria-label') || byIds || own || el.textContent || '').replace(/\s+/g, ' ').trim();
-    };
-    const snsRe = new RegExp(label, 'i');
-    const submitRe = new RegExp(submit, 'i');
-    const stepRe = new RegExp(step, 'i');
-    document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
-    // Intestazione della riga: mai un elemento del suo contenuto (es. le righe dell'elenco delle frequenze).
-    const header = (el) => [...el.querySelectorAll('[data-action="a-accordion"], .a-accordion-row, [role="radio"], h5')].find((item) => {
-      const content = item.closest('.a-accordion-inner');
-      return !item.closest('.a-popover, .a-popover-preload') && !(content && el.contains(content));
-    });
-    // Righe dell'accordion del riquadro d'acquisto (non le righe "frequenza" delle finestre di Amazon).
-    const rows = [...document.querySelectorAll('#buyBoxAccordion [id*="accordionrow" i], [id*="accordionrow" i][id*="sns" i], [id*="snsaccordion" i]')]
-      .filter((el) => shown(el) && !/frequency/i.test(el.id) && !el.closest('.a-popover, .a-popover-preload'));
-    let row = rows.find((el) => /sns|subscri/i.test(el.id)) || rows.find((el) => snsRe.test((header(el) || el).innerText || ''));
-    if (!row) {
-      // Senza id riconoscibile: dal prezzo "Iscriviti e risparmia" si risale al contenitore con il pulsante di scelta.
-      let el = [...document.querySelectorAll('#sns-base-price, [id*="sns" i][id*="price" i]')].find(shown) || null;
-      for (; el && el !== document.body; el = el.parentElement) {
-        if (/accordionrow/i.test(el.id || '') || el.querySelector('[role="radio"], .a-accordion-radio, input[type="radio"]')) { row = el; break; }
-      }
-    }
-    if (!row) return null;
-    row.setAttribute(attr, '1');
-    const id = row.id || String(row.className || '').split(/\s+/)[0] || 'senza id';
-    const head = header(row);
-    // L'intestazione dell'accordion di Amazon dice da sola se la riga è aperta (aria-expanded).
-    const expanded = head ? head.getAttribute('aria-expanded') : null;
-    if (expanded === 'true' || expanded === 'false') return { id, active: expanded === 'true' };
-    // Altrimenti contano solo i segnali della riga e della sua intestazione: mai le caselle nascoste nel contenuto
-    // (le finestre precaricate di Amazon hanno caselle già spuntate anche a riga chiusa).
-    const box = row.closest('.a-accordion-active');
-    const ownBox = Boolean(box) && ![...box.querySelectorAll('[data-action="a-accordion"]')]
-      .some((item) => !row.contains(item) && !item.closest('.a-popover, .a-popover-preload'));
-    const ring = head && head.closest('[role="radio"]');
-    const radio = row.matches('[role="radio"]') ? row : (ring && row.contains(ring) ? ring : head && head.querySelector('[role="radio"]'));
-    const chosen = ownBox
-      || Boolean(radio && radio.getAttribute('aria-checked') === 'true')
-      || Boolean(head && (head.querySelector('.a-icon-radio-active') || head.querySelector('input[type="radio"]:checked')));
-    const visible = (el) => shown(el) && !el.closest('.a-popover-preload');
-    const controls = [...row.querySelectorAll(buttons)].some(visible)
-      || [...row.querySelectorAll('select, input[type="submit"], button')].filter(visible).some((el) => (el.tagName === 'SELECT'
-        ? [...el.options].some((option) => stepRe.test(option.textContent || ''))
-        : submitRe.test(labelOf(el))));
-    return { id, active: chosen || controls };
-  }, { label: SNS_LABEL.source, submit: SNS_SUBMIT.source, step: FREQUENCY_STEP.source, attr: SNS_ROW_ATTR, buttons: SNS_SUBMIT_BUTTONS }).catch(() => null);
-}
-
-async function waitForSubscribeRow(page, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let row = await markSubscribeRow(page);
-  while (!row?.active && Date.now() < deadline) {
-    await page.waitForTimeout(400);
-    row = await markSubscribeRow(page);
-  }
-  return row;
-}
-
-// Clic sull'intestazione della riga (non al centro del contenitore, che a riga aperta contiene altri comandi).
-async function clickSubscribeRow(page) {
-  const row = page.locator(`[${SNS_ROW_ATTR}]`).first();
-  for (const selector of ['[data-action="a-accordion"]', 'a.a-accordion-row', '.a-accordion-radio', '[role="radio"]', 'input[type="radio"]', 'h5']) {
-    const target = row.locator(selector).filter({ visible: true }).first();
-    if (await target.count().catch(() => 0)) return target.click({ timeout: 6000 });
-  }
-  return row.click({ timeout: 6000, position: { x: 18, y: 18 } });
-}
-
-// Marca il pulsante che conferma l'iscrizione e ne restituisce il testo (null se assente): prima il pulsante
-// "Iscriviti" di Amazon riconosciuto dall'id, poi per testo, dentro la riga e poi in un contenitore
-// "Iscriviti e risparmia" (id rcx/sns, mai Prime). Mai altri pulsanti della riga, come "Aggiungi al carrello".
-async function markSubscribeSubmit(page) {
-  return page.evaluate(({ attr, mark, submit, exclude, buttons }) => {
-    // (definite qui dentro: le funzioni passate a evaluate non vedono il codice del bot)
-    const shown = (el) => Boolean(el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-    // Testo accessibile di un pulsante Amazon: <input aria-labelledby="…-announce"> con il testo in uno <span> accanto
-    // (cercato prima nello stesso pulsante: Amazon ripete gli stessi id in righe diverse); per <button> il suo testo.
-    const labelOf = (el) => {
-      const near = el.closest('.a-button');
-      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      const byIds = ids.map((id) => ((near && [...near.querySelectorAll('[id]')].find((item) => item.id === id)) || document.getElementById(id) || {}).textContent || '').join(' ');
-      const own = el.tagName === 'BUTTON' ? el.textContent : el.value;
-      return String(el.getAttribute('aria-label') || byIds || own || el.textContent || '').replace(/\s+/g, ' ').trim();
-    };
-    const submitRe = new RegExp(submit, 'i');
-    const excludeRe = new RegExp(exclude, 'i');
-    document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
-    const visible = (el) => shown(el) && !el.closest('.a-popover-preload');
-    const clickable = (root) => [...root.querySelectorAll('input[type="submit"], input[type="button"], button, [role="button"]')].filter(visible);
-    const byId = (root) => [...root.querySelectorAll(buttons)].filter((el) => visible(el) && !excludeRe.test(labelOf(el)));
-    const outsidePrime = (el) => !el.closest('[id*="prime" i]');
-    const row = document.querySelector(`[${attr}]`);
-    const pick = (row && byId(row)[0])
-      || (row && clickable(row).find((el) => submitRe.test(labelOf(el))))
-      || byId(document).find(outsidePrime)
-      || clickable(document).find((el) => submitRe.test(labelOf(el)) && el.closest('[id*="rcx" i], [id*="sns" i]') && outsidePrime(el));
-    if (!pick) return null;
-    pick.setAttribute(mark, '1');
-    return labelOf(pick).slice(0, 80) || 'Iscriviti';
-  }, { attr: SNS_ROW_ATTR, mark: SNS_SUBMIT_ATTR, submit: SNS_SUBMIT.source, exclude: SNS_EXCLUDE.source, buttons: SNS_SUBMIT_BUTTONS }).catch(() => null);
-}
-
-// Giorni di un'opzione di frequenza ("3 mesi" = 90, "2 settimane" = 14), per scegliere la più lunga.
-function frequencyDays(text) {
-  const match = String(text || '').match(FREQUENCY_STEP);
-  if (!match) return 0;
-  return Number(match[1] || 1) * (/settiman|week|woch|semain|semana|weken|tygod|veck/i.test(match[2]) ? 7 : 30);
-}
-
-// Frequenza di consegna: 6 mesi, altrimenti la più lunga disponibile. Restituisce il testo della scelta mostrato
-// da Amazon. Tre forme del riquadro: <select> nativo, link "Consegna ogni: …" che apre l'elenco delle frequenze
-// in una finestra, menu a tendina grafico. Il menu della quantità non viene mai toccato.
-async function chooseSubscribeFrequency(page) {
-  const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim();
-  const options = await page.evaluate(({ attr, mark, step }) => {
-    const stepRe = new RegExp(step, 'i');
-    document.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
-    const row = document.querySelector(`[${attr}]`);
-    const selects = [...(row ? row.querySelectorAll('select') : []),
-      ...document.querySelectorAll('select[name*="requency" i], select[id*="requency" i], select[id*="rcx" i], select[name*="subscri" i]')];
-    const select = selects.find((item) => [...item.options].some((option) => stepRe.test(option.textContent || '')));
-    if (!select) return null;
-    select.setAttribute(mark, '1');
-    return [...select.options].map((option) => ({ value: option.value, text: String(option.textContent || '').replace(/\s+/g, ' ').trim() }));
-  }, { attr: SNS_ROW_ATTR, mark: SNS_FREQUENCY_ATTR, step: FREQUENCY_STEP.source }).catch(() => null);
-  let chosen = '';
-  if (options?.length) {
-    const pick = options.find((option) => SIX_MONTHS.test(option.text)) || [...options].sort((a, b) => frequencyDays(b.text) - frequencyDays(a.text))[0];
-    const select = page.locator(`[${SNS_FREQUENCY_ATTR}]`).first();
-    // Il <select> nativo di Amazon è spesso nascosto dietro il menu grafico: si imposta comunque (force).
-    await select.selectOption(pick.value, { force: true, timeout: 3000 }).catch(() => {});
-    const state = await select.evaluate((element) => ({
-      chosen: element.options[element.selectedIndex]?.textContent || '',
-      prompt: element.closest('.a-dropdown-container')?.querySelector('.a-dropdown-prompt')?.textContent ?? null
-    })).catch(() => ({ chosen: '', prompt: null }));
-    chosen = clean(state.chosen);
-    // Se il menu grafico mostra ancora un'altra frequenza, si sceglie "6 mesi" anche lì (sotto).
-    if (state.prompt === null || SIX_MONTHS.test(state.prompt) || !SIX_MONTHS.test(chosen)) return chosen;
-  }
-
-  // "Consegna ogni: 3 mesi" (riquadro attuale di Amazon): il link apre una finestra con l'elenco delle frequenze.
-  const triggerSelector = `[${SNS_ROW_ATTR}] [id*="frequency-trigger" i], [${SNS_ROW_ATTR}] .replenishment-frequency-popover a`;
-  const trigger = page.locator(triggerSelector).filter({ visible: true }).first();
-  if (await trigger.count().catch(() => 0)) {
-    const current = clean(await trigger.innerText({ timeout: 1000 }).catch(() => ''));
-    if (SIX_MONTHS.test(current)) return current;
-    await trigger.click({ timeout: 3000 }).catch(() => {});
-    const choices = page.locator('[id*="frequencyaccordionrow" i]').filter({ visible: true });
-    await page.locator('[id*="frequencyaccordionrow" i], .a-popover').filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
-    if ((await choices.count().catch(() => 0)) && !(await choices.filter({ hasText: SIX_MONTHS }).count().catch(() => 0))) {
-      // "Altre opzioni" mostra anche le frequenze nascoste.
-      await page.locator('[id*="show-more-frequency" i], .show-more-frequency-options-class').filter({ visible: true }).first().click({ timeout: 2000 }).catch(() => {});
-      await page.waitForTimeout(300);
-    }
-    const texts = (await choices.allInnerTexts().catch(() => [])).map(clean);
-    let index = texts.findIndex((text) => SIX_MONTHS.test(text));
-    if (index < 0) index = texts.reduce((best, text, i) => (best < 0 || frequencyDays(text) > frequencyDays(texts[best]) ? i : best), -1);
-    if (index >= 0) {
-      const choice = choices.nth(index);
-      const link = choice.locator('[data-action="a-accordion"], a').first();
-      await ((await link.count().catch(() => 0)) ? link : choice).click({ timeout: 3000 }).catch(() => {});
-    } else {
-      // Elenco in un'altra forma: la voce "6 mesi" della finestra aperta, se c'è.
-      await page.locator('.a-popover a, .a-popover li').filter({ visible: true }).filter({ hasText: SIX_MONTHS }).first().click({ timeout: 2000 }).catch(() => {});
-    }
-    await page.waitForTimeout(600);
-    // Finestra ancora aperta: si chiude con la sua × (o Esc), perché non copra il pulsante "Iscriviti".
-    if (await page.locator('.a-popover').filter({ visible: true }).count().catch(() => 0)) {
-      const close = page.locator('.a-popover [data-action="a-popover-close"], .a-popover .a-button-close').filter({ visible: true }).first();
-      if (await close.count().catch(() => 0)) await close.click({ timeout: 2000 }).catch(() => {});
-      else await page.keyboard.press('Escape').catch(() => {});
-      await page.waitForTimeout(300);
-    }
-    return clean(await page.locator(triggerSelector).filter({ visible: true }).first().innerText({ timeout: 1500 }).catch(() => current));
-  }
-
-  // Menu a tendina grafico senza <select> nativo (o non aggiornato): solo quello che mostra una frequenza.
-  const prompt = page.locator(`[${SNS_ROW_ATTR}] .a-dropdown-prompt`).filter({ visible: true }).filter({ hasText: FREQUENCY_STEP }).first();
-  if (!(await prompt.count().catch(() => 0))) return chosen;
-  await prompt.click({ timeout: 3000 }).catch(() => {});
-  await page.locator('.a-popover a, .a-popover li, .a-dropdown-link').filter({ visible: true }).filter({ hasText: SIX_MONTHS }).first().click({ timeout: 3000 }).catch(() => {});
-  return clean(await prompt.innerText({ timeout: 1000 }).catch(() => chosen));
-}
-
-// Dopo "Iscriviti ora": 'checkout' (riepilogo dell'ordine o accesso richiesto), 'product' (ancora sulla pagina
-// prodotto: nessun ordine possibile), 'turbo' (checkout rapido sovrapposto, chiuso) o 'elsewhere' (pagina inattesa).
-async function waitForSubscribeCheckout(page, trigger, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) return 'checkout';
-    if (/\/(?:checkout|gp\/buy)\/|\/ap\/(?:signin|mfa|cvf)/i.test(page.url())) return 'checkout';
-    // Checkout rapido sovrapposto (come per "Compra ora"): non gestito, si chiude e si usa l'acquisto singolo.
-    if (await page.locator('#turbo-checkout-iframe, #turbo-checkout-panel-container').count().catch(() => 0)) {
-      await page.keyboard.press('Escape').catch(() => {});
-      return 'turbo';
-    }
-    await page.waitForTimeout(400);
-  }
-  return new RegExp(`/(?:dp|gp/product)/${trigger.asin}`, 'i').test(page.url()) ? 'product' : 'elsewhere';
-}
-
-// Motivo leggibile di un errore di Playwright (prima riga, o l'elemento che copre il clic).
-function playwrightReason(error) {
-  const text = String(error?.message || error || '');
-  const covering = text.match(/(<[a-z][^>]{0,140}>)[^\n]*intercepts pointer events/i);
-  if (covering) return `il clic è coperto da ${covering[1]}`;
-  if (/element is not visible/i.test(text)) return 'elemento non visibile';
-  if (/element is not stable/i.test(text)) return 'elemento in movimento';
-  if (/element is not enabled|element is disabled/i.test(text)) return 'elemento disattivato';
-  if (/outside of the viewport/i.test(text)) return 'elemento fuori dallo schermo';
-  return text.split('\n')[0].replace(/^[\w.]+:\s*/, '').trim().slice(0, 160);
-}
-
-// Riquadro d'acquisto, per capire perché "Iscriviti e risparmia" non è riuscito.
-function saveBuyBoxHtml(page, trigger) {
-  return saveDebugHtml(page, trigger, ['#desktop_buybox', '#buybox', '#rightCol']);
-}
 
 // Salva in data/debug l'HTML della prima zona trovata tra i selettori, più le finestre di Amazon aperte fuori da
 // essa, senza dati personali: niente menu di Amazon, script, indirizzo di consegna né valori dei campi nascosti
@@ -1293,133 +997,45 @@ async function saveDebugHtml(page, trigger, selectors) {
   }
 }
 
-// Un tentativo di "Iscriviti e risparmia" sulla pagina aperta. Restituisce 'used' (al checkout con
-// l'abbonamento) oppure lancia un errore; state.step dice dove si è fermato, state.submitted se il clic
-// su "Iscriviti ora" è partito.
-async function subscribeAttempt(page, trigger, offer, { snsCents, oneTimeCents, plainUrl, state }) {
-  // Il passaggio in corso finisce nel motivo dell'eventuale errore e nei sottotitoli del video.
-  const at = (step) => {
-    state.step = step;
-    trigger.step?.(`Iscriviti e risparmia: ${step}`);
+/**
+ * "Iscriviti e risparmia": se per l'offerta in evidenza costa meno dell'acquisto singolo, restituisce l'offerta da mettere
+ * nel carrello come abbonamento, con consegna ogni 6 mesi (o la frequenza più lunga). Null per l'acquisto singolo, con il
+ * motivo nel registro. Si invia lo stesso modulo che Amazon prepara al clic su "Iscriviti": il clic non basta, perché con
+ * le immagini spente Amazon non carica lo script di quel pulsante.
+ */
+async function subscriptionOffer(page, trigger, offer, product) {
+  const name = `Iscriviti e risparmia per ${trigger.asin}`;
+  const price = (cents) => formatMarketplacePrice(cents, trigger.currency);
+  if (!settings.subscribeSave) logActivity('info', `${name}: disattivato nel pannello.`);
+  else if (!offer.featured) logActivity('info', `${name}: non provato, l'offerta scelta non è quella in evidenza (Buy Box).`);
+  if (!settings.subscribeSave || !offer.featured) return null;
+
+  const { sns } = product;
+  // La pagina salvata serve a capire perché un dato non è stato trovato.
+  const saved = async () => {
+    trigger.debugHtml = await saveProductHtml(page, trigger);
+    return trigger.debugHtml ? ` (pagina salvata in data/debug/${trigger.debugHtml})` : '';
   };
-  if (plainUrl) {
-    at('riapertura della pagina prodotto senza il pannello offerte');
-    await gotoAmazon(page, plainUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    await page.waitForSelector('#sns-base-price, [id*="snsaccordion" i], #buyBoxAccordion', { timeout: 15000 }).catch(() => {});
+  if (!sns.found) {
+    if (sns.mentioned) logActivity('warning', `${name}: opzione presente nella pagina ma prezzo non riconosciuto${await saved()}; acquisto singolo.`);
+    else logActivity('info', `${name}: opzione non presente nella pagina.`);
+    return null;
   }
-  // Pannello "Tutte le offerte" (aperto da ?aod=1): copre il riquadro d'acquisto.
-  const close = page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').filter({ visible: true }).first();
-  if (await close.count().catch(() => 0)) {
-    await close.click({ timeout: 3000 }).catch(() => {});
-    await page.waitForTimeout(500);
+  const cents = extractMarketplaceMinor(sns.price, trigger.currency);
+  if (cents === null) {
+    logActivity('warning', `${name}: prezzo non leggibile${await saved()}; acquisto singolo.`);
+    return null;
   }
-  await page.keyboard.press('Escape').catch(() => {});
-
-  at('ricerca della riga "Iscriviti e risparmia"');
-  let row = await markSubscribeRow(page);
-  if (!row) throw new Error('riga non trovata nel riquadro d\'acquisto');
-  if (!row.active) {
-    at(`selezione della riga ${row.id}`);
-    state.retry = true;
-    await clickSubscribeRow(page);
-    row = await waitForSubscribeRow(page, 8000);
-    if (!row?.active) throw new Error('dopo il clic la riga non risulta selezionata');
-    state.retry = false;
+  // Confronto con l'acquisto singolo al netto del coupon.
+  logActivity('info', `${name}: prezzo ${price(cents)} contro acquisto singolo ${price(offer.effectiveCents)}${offer.couponCents ? ' con coupon' : ''}${cents < offer.effectiveCents ? '' : ', non conviene'}.`);
+  if (cents >= offer.effectiveCents) return null;
+  if (sns.form?.asin !== trigger.asin) {
+    trigger.snsFailed = true;
+    logActivity('warning', `${name}: costa meno, ma nella pagina mancano i dati per iscriversi${await saved()}; acquisto singolo.`);
+    return null;
   }
-
-  // Il contenuto della riga (frequenza, pulsante) può arrivare qualche secondo dopo la selezione (VPS lenta).
-  const waitForSubmit = async () => {
-    let found = await markSubscribeSubmit(page);
-    for (let wait = 0; !found && wait < 25; wait += 1) {
-      await page.waitForTimeout(400);
-      found = await markSubscribeSubmit(page);
-    }
-    if (!found) throw new Error('pulsante per confermare l\'iscrizione non trovato');
-    return found;
-  };
-  at('pulsante "Iscriviti ora"');
-  await waitForSubmit();
-  at('scelta della frequenza');
-  const frequency = await chooseSubscribeFrequency(page);
-  if (!SIX_MONTHS.test(frequency)) logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: frequenza di 6 mesi non confermata${frequency ? ` (scelta: ${frequency})` : ''}, controlla l'abbonamento.`);
-  // Dopo la scelta della frequenza Amazon può ridisegnare la riga: il pulsante si cerca di nuovo.
-  at('pulsante "Iscriviti ora"');
-  const label = await waitForSubmit();
-
-  logActivity('info', `Ordine di ${trigger.asin}: "Iscriviti e risparmia" a ${formatMarketplacePrice(snsCents, trigger.currency)} invece di ${formatMarketplacePrice(oneTimeCents, trigger.currency)}, frequenza ${frequency || 'non letta'} (pulsante "${label}").`);
-  at(`clic su "${label}"`);
-  state.submitted = true;
-  await page.locator(`[${SNS_SUBMIT_ATTR}]`).first().click({ timeout: 10000 });
-  at('apertura del checkout');
-  const outcome = await waitForSubscribeCheckout(page, trigger, 45000);
-  if (outcome === 'elsewhere') {
-    const stop = new Error(`Dopo "${label}" Amazon ha aperto una pagina inattesa (${new URL(page.url()).pathname}); nessun ordine inviato per evitare un doppio acquisto: controlla "Iscriviti e risparmia" e "I miei ordini" su Amazon.`);
-    stop.snsStop = true;
-    throw stop;
-  }
-  if (outcome === 'turbo') throw new Error('Amazon ha aperto il checkout rapido sovrapposto, non gestito');
-  if (outcome !== 'checkout') throw new Error('il checkout non si è aperto');
-  offer.cents = snsCents;
-  offer.effectiveCents = snsCents;
-  trigger.offerCents = snsCents;
-  return 'used';
-}
-
-// Prova "Iscriviti e risparmia" sulla pagina prodotto. Esito: 'used' (al checkout con l'abbonamento),
-// 'skipped' (non disponibile o non conveniente, pagina intatta), 'fallback' (interazione iniziata ma non riuscita:
-// motivo nel registro, schermata e riquadro d'acquisto salvati).
-async function trySubscribeAndSave(page, trigger, offer, offersUrl) {
-  const priceNode = page.locator([
-    '#sns-base-price .a-offscreen', '#snsAccordionRowMiddle .a-price:not(.a-text-price) .a-offscreen',
-    '[id*="snsAccordionRow"] .a-price:not(.a-text-price) .a-offscreen', '[id*="sns" i][id*="price" i] .a-offscreen',
-    '[id*="subscri" i] .a-price:not(.a-text-price) .a-offscreen', '#sns-base-price', '#subscriptionPrice'
-  ].join(', ')).first();
-  // "Iscriviti e risparmia" scritto nella zona del prodotto (prezzo e riquadro d'acquisto). Mai nel menu di Amazon in
-  // alto, che ha sempre il link "Iscriviti e risparmia", anche sulle pagine dei prodotti senza questa opzione.
-  const mentionsSns = await page.evaluate((label) => {
-    const area = document.querySelector('#ppd') || document.querySelector('#dp-container') || document.querySelector('#rightCol');
-    return Boolean(area) && new RegExp(label, 'i').test(area.innerText || '');
-  }, SNS_LABEL.source).catch(() => false);
-  if (!(await priceNode.count().catch(() => 0))) {
-    if (mentionsSns) {
-      // La pagina offre "Iscriviti e risparmia" ma il prezzo non è stato trovato: si salva l'HTML per analizzarla.
-      const file = await saveProductHtml(page, trigger);
-      logActivity('warning', `Iscriviti e risparmia per ${trigger.asin}: opzione presente nella pagina ma prezzo non riconosciuto${file ? ` (pagina salvata in data/debug/${file})` : ''}; acquisto singolo.`);
-    } else {
-      logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: opzione non presente nella pagina.`);
-    }
-    return 'skipped';
-  }
-  const snsCents = extractMarketplaceMinor(await priceNode.textContent().catch(() => ''), trigger.currency);
-  logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: prezzo ${snsCents === null ? 'non leggibile' : formatMarketplacePrice(snsCents, trigger.currency)} contro acquisto singolo ${formatMarketplacePrice(offer.effectiveCents ?? offer.cents, trigger.currency)}.`);
-  if (snsCents === null) await saveProductHtml(page, trigger);
-  // Confronto con l'acquisto singolo al netto del coupon: se il coupon lo rende più conveniente, niente abbonamento.
-  const oneTimeCents = offer.effectiveCents ?? offer.cents;
-  if (snsCents === null || snsCents >= oneTimeCents) {
-    if (snsCents !== null && offer.couponCents) logActivity('info', `Iscriviti e risparmia (${formatMarketplacePrice(snsCents, trigger.currency)}) non conviene: l'acquisto singolo con coupon costa ${formatMarketplacePrice(oneTimeCents, trigger.currency)}.`);
-    return 'skipped';
-  }
-
-  // Se il clic sulla riga non riesce con il pannello offerte aperto, si riprova una volta sulla pagina prodotto semplice.
-  const plainUrl = offersUrl.replace(/([?&])aod=1(?:&|$)/, '$1').replace(/[?&]$/, '');
-  const reasons = [];
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const state = { step: '', submitted: false, retry: false };
-    try {
-      return await subscribeAttempt(page, trigger, offer, { snsCents, oneTimeCents, plainUrl: attempt === 2 ? plainUrl : '', state });
-    } catch (error) {
-      if (error.snsStop) throw error;
-      reasons.push(`${attempt === 2 ? '2° tentativo, ' : ''}${state.step}: ${playwrightReason(error)}`);
-      if (!state.retry || state.submitted || attempt === 2) break;
-      logActivity('info', `Iscriviti e risparmia per ${trigger.asin}: ${playwrightReason(error)}; riprovo sulla pagina prodotto senza il pannello "Tutte le offerte".`);
-    }
-  }
-  await page.locator(`[${SNS_ROW_ATTR}]`).first().scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-  const image = await saveDebugScreenshot(page, `sns-${trigger.notificationId}`, { fullPage: false });
-  const html = await saveBuyBoxHtml(page, trigger);
-  trigger.snsFailure = { image, html };
-  logActivity('warning', `Iscriviti e risparmia per ${trigger.asin} non riuscito (${reasons.join('; ')}): procedo con l'acquisto singolo a ${formatMarketplacePrice(oneTimeCents, trigger.currency)}.${html ? ` Riquadro d'acquisto salvato in data/debug/${html}.` : ''}`);
-  return 'fallback';
+  if (!sns.form.sixMonths) logActivity('warning', `${name}: consegna ogni 6 mesi non disponibile, scelta ogni ${sns.form.frequency}.`);
+  return { ...offer, cents, effectiveCents: cents, couponCents: 0, coupon: null, form: sns.form, frequency: sns.form.frequency };
 }
 
 // Dopo l'ordine: annulla l'abbonamento "Iscriviti e risparmia" appena creato. Restituisce true se annullato.
@@ -1456,39 +1072,98 @@ async function cancelSubscription(page, trigger) {
   }
 }
 
-// "Compra ora" dalla pagina prodotto. Restituisce true se si è arrivati al checkout; false per ripiegare sul carrello.
+// L'invio di un modulo può cambiare pagina prima che arrivi la risposta del browser: il modulo è comunque partito.
+function submittedAnyway(error) {
+  if (/context was destroyed|cannot find context|navigat/i.test(error.message)) return true;
+  throw error;
+}
+
+// "Compra ora" dalla pagina prodotto. Esito: 'used' (al checkout), 'skipped' (pulsante assente, pagina intatta),
+// 'fallback' (premuto ma da ripiegare sul carrello).
 async function tryBuyNow(page, trigger) {
-  // Esito: 'used' (al checkout), 'skipped' (pulsante assente, pagina intatta), 'fallback' (premuto ma da ripiegare).
   try {
-    const buyNow = page.locator('#buy-now-button, input[name="submit.buy-now"]').first();
-    // Pagina senza "Compra ora" (es. solo "Aggiungi al carrello" e "Aggiungi alla consegna"): la pagina resta
-    // com'è, con il pannello offerte aperto, e si passa subito al carrello senza ricaricarla.
-    if (!(await buyNow.count().catch(() => 0))) return 'skipped';
-    // Chiude il pannello "Tutte le offerte" che copre il pulsante.
-    trigger.step?.('Chiudo il pannello offerte per usare "Compra ora"');
-    await page.locator('#aod-close, .aod-close-button, [data-action="aod-close"]').first().click({ timeout: 1500 }).catch(() => {});
-    await page.keyboard.press('Escape').catch(() => {});
-    if (!(await buyNow.isVisible().catch(() => false))) return 'fallback';
-    logActivity('info', `Ordine di ${trigger.asin}: uso "Compra ora" (Buy Box), senza passare dal carrello.`);
     trigger.step?.('Premo "Compra ora"');
-    await buyNow.click({ timeout: 10000 });
+    if (!(await submitProductForm(page, BUY_NOW).catch(submittedAnyway))) return 'skipped';
+    logActivity('info', `Ordine di ${trigger.asin}: uso "Compra ora" (Buy Box), senza passare dal carrello.`);
+    trigger.video?.release();
     // Il checkout può aprirsi come pagina o come finestra sovrapposta ("turbo checkout").
-    const deadline = Date.now() + 25000;
-    while (Date.now() < deadline) {
-      if (await page.locator(PLACE_ORDER_SELECTOR).count().catch(() => 0)) return 'used';
-      if (/\/(?:checkout|gp\/buy)\//i.test(page.url()) || /\/ap\/(?:signin|mfa|cvf)/i.test(page.url())) return 'used';
-      if (await page.locator('#turbo-checkout-iframe, #turbo-checkout-panel-container').count().catch(() => 0)) {
-        // Finestra sovrapposta: non la gestiamo, si ripiega sul carrello (con tutti i controlli).
-        logActivity('info', `Ordine di ${trigger.asin}: "Compra ora" ha aperto il checkout rapido sovrapposto, uso il carrello.`);
-        await page.keyboard.press('Escape').catch(() => {});
-        return 'fallback';
-      }
-      await page.waitForTimeout(400);
-    }
-    return /\/(?:checkout|gp\/buy)\//i.test(page.url()) ? 'used' : 'fallback';
+    const never = () => new Promise(() => {});
+    const outcome = await Promise.race([
+      page.waitForURL((url) => CHECKOUT_URL.test(url.pathname) || SIGN_IN_URL.test(url.pathname), { waitUntil: 'commit', timeout: 25000 }).then(() => 'used', () => 'fallback'),
+      page.waitForSelector(PLACE_ORDER_SELECTOR, { state: 'attached', timeout: 25000 }).then(() => 'used', never),
+      page.waitForSelector('#turbo-checkout-iframe, #turbo-checkout-panel-container', { state: 'attached', timeout: 25000 }).then(() => 'turbo', never)
+    ]);
+    if (outcome !== 'turbo') return outcome;
+    // Finestra sovrapposta: non la gestiamo, si ripiega sul carrello (con tutti i controlli).
+    logActivity('info', `Ordine di ${trigger.asin}: "Compra ora" ha aperto il checkout rapido sovrapposto, uso il carrello.`);
+    return 'fallback';
   } catch {
     return 'fallback';
   }
+}
+
+// Aggiunge al carrello l'offerta scelta e aspetta che Amazon risponda: da quel momento l'articolo è nel carrello.
+async function addToCart(page, trigger, offer) {
+  const productPath = new RegExp(`/(?:dp|gp/product)/${trigger.asin}`, 'i');
+  const answered = page.waitForURL((url) => !productPath.test(url.pathname), { waitUntil: 'commit', timeout: 25000 }).catch(() => {});
+  const sent = offer.form
+    ? await submitOfferForm(page, offer.form).then(() => true, submittedAnyway)
+    : await submitProductForm(page, ADD_TO_CART).catch(submittedAnyway);
+  if (!sent) throw new Error('Nessun pulsante Aggiungi al carrello riconosciuto dentro l’offerta; nessun ordine eseguito.');
+  trigger.addedToCart = true;
+  trigger.video?.release();
+  await answered;
+}
+
+// Riepilogo del checkout o accesso richiesto. Anche l'indirizzo del modulo degli abbonamenti contiene /checkout/
+// (/auto-deliveries/checkout/…): lì conta solo se c'è il pulsante finale.
+async function atCheckout(page) {
+  const { pathname } = new URL(page.url());
+  if (SIGN_IN_URL.test(pathname) || (CHECKOUT_URL.test(pathname) && !/^\/auto-deliveries\//i.test(pathname))) return true;
+  await page.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {});
+  return await page.locator(PLACE_ORDER_SELECTOR).filter({ visible: true }).count().catch(() => 0) > 0;
+}
+
+async function openCart(page, trigger, marketplaceUrl) {
+  const url = `${marketplaceUrl}/cart`;
+  trigger.video?.hold();
+  await page.goto(url, { waitUntil: 'commit', timeout: 45000 });
+  trigger.headerOnly = false;
+  let cart = await readCartPage(page, trigger);
+  if (!cart.lines.length) {
+    await passAmazonInterstitial(page, url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    cart = await readCartPage(page, trigger);
+  }
+  return cart;
+}
+
+const readCartPage = (page, trigger) => readCart(page, trigger.asin, ORDER_TOTAL_LABEL);
+
+// Aspetta che la scheda lasci la pagina indicata: finché Amazon non risponde, quella vecchia resta a schermo.
+function leavePage(page, url, timeout) {
+  return page.waitForURL((current) => current.href !== url, { waitUntil: 'commit', timeout }).then(() => true, () => false);
+}
+
+// Pulsante che invia l'ordine, solo nel riepilogo del checkout. Null se la pagina non ce l'ha.
+async function findFinalButton(page, seen) {
+  const known = page.locator(PLACE_ORDER_SELECTOR).filter({ visible: true }).first();
+  if (seen) return known;
+  // Ripiego per testo, solo dentro il checkout (sulla pagina prodotto "Compra ora" ha un altro significato).
+  if (!CHECKOUT_URL.test(page.url())) return null;
+  const byText = page.locator('input[type="submit"], button, span.a-button-inner').filter({ hasText: PLACE_ORDER_TEXT }).filter({ visible: true }).first();
+  if (await byText.count().catch(() => 0)) return byText;
+  const byRole = page.getByRole('button', { name: PLACE_ORDER_TEXT }).first();
+  return (await byRole.count().catch(() => 0)) ? byRole : null;
+}
+
+// Tetto del totale: prezzo dell'offerta (scontato, se c'è un coupon) + spedizione accettata, mai meno del prezzo
+// dell'avviso Keepa.
+function totalLimit(trigger, offer) {
+  const price = (cents) => formatMarketplacePrice(cents, trigger.currency);
+  const { shippingAllowance, allowanceRule } = computeShippingAllowance(offer, trigger.currency);
+  const totalCap = Math.max(trigger.maxTotalCents, (offer.effectiveCents ?? offer.cents) + shippingAllowance);
+  const capText = (total) => `${price(total)} (articolo ${price(offer.cents)} + spedizione e altri costi ${price(Math.max(0, total - offer.cents))}) oltre il tetto di ${price(totalCap)} (spedizione accettata fino a ${price(shippingAllowance)}, ${allowanceRule})`;
+  return { totalCap, capText };
 }
 
 // Spedizione accettata oltre il prezzo dell'articolo, secondo la modalità scelta nel pannello.
@@ -1519,9 +1194,8 @@ const DECLINED_TEXT = /bank declined|payment (?:was )?declined|banca ha rifiutat
 const FINISH_LATER_TEXT = /save this order and finish later|finish later|salva (?:questo |l['’])?ordine e (?:completa|termina|finisci)|completa(?:lo)? più tardi|später abschließen|bestellung speichern|terminer plus tard|enregistrer (?:cette|la) commande|finalizar (?:más tarde|despu[eé]s)|guardar (?:este |el )?pedido|later afronden|dokończ później|slutför senare/i;
 
 // Pagina "La banca ha rifiutato il pagamento": l'ordine esiste già. Salva e completa più tardi, senza ritentare.
-async function handleDeclinedPayment(page) {
+async function handleDeclinedPayment(page, body) {
   const url = page.url();
-  const body = await page.locator('body').innerText().catch(() => '');
   if (!/\/cpe\/revisepayments|revise.?payment/i.test(url) && !DECLINED_TEXT.test(body)) return null;
   const orderId = (() => {
     try { return new URL(url).searchParams.get('orderId') || ''; } catch { return ''; }

@@ -1,11 +1,13 @@
 // Video del giro d'acquisto di un avviso, per vedere passo per passo cosa fa il bot e dove si ferma.
 //
 // Durante l'acquisto si scatta una foto JPEG della scheda circa una volta al secondo (Page.captureScreenshot)
-// e la si salva su disco, nient'altro: costa qualche decina di millisecondi a foto. Lo "screencast" continuo
-// di Chromium sarebbe più fluido ma cattura ogni fotogramma delle animazioni (es. le rotelline di caricamento)
-// e su una VPS piccola rallenterebbe l'acquisto. A giro finito, con la scheda già chiusa, ffmpeg (installato da
-// Playwright insieme a Chromium) monta le foto in un .webm a bassa priorità. I passaggi del bot, le pagine
-// visitate e i messaggi del registro diventano sottotitoli WebVTT (.vtt), mostrati dal lettore del pannello.
+// e la si salva su disco, nient'altro. Lo "screencast" continuo di Chromium sarebbe più fluido ma cattura ogni
+// fotogramma delle animazioni (es. le rotelline di caricamento) e su una VPS piccola rallenterebbe l'acquisto.
+// Anche una foto, lì, costa più di un secondo mentre una pagina si carica: per questo le foto si fermano mentre il
+// bot aspetta e legge una pagina (hold) e riprendono appena ha finito (release), quando il browser è libero.
+// A giro finito, con la scheda già chiusa, ffmpeg (installato da Playwright insieme a Chromium) monta le foto in un
+// .webm a bassa priorità. I passaggi del bot, le pagine visitate e i messaggi del registro diventano sottotitoli
+// WebVTT (.vtt), mostrati dal lettore del pannello.
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -18,6 +20,10 @@ export const VIDEO_FILE = /^video-[A-Za-z0-9._-]{1,200}\.(?:webm|vtt)$/;
 const FRAME_INTERVAL_MS = 1000;
 // Pagina ferma (ultime foto identiche): una foto ogni 2 secondi finché qualcosa cambia.
 const STATIC_INTERVAL_MS = 2000;
+// Dopo una foto lenta si aspetta almeno il triplo di quanto è durata: le foto usano al massimo un quarto del tempo.
+const SLOW_SHOT_FACTOR = 3;
+// Pausa massima delle foto mentre si legge una pagina: se la pagina non arriva, nel video si deve vedere.
+const HOLD_MAX_MS = 8000;
 const CAPTURE_TIMEOUT_MS = 10000;
 const MAX_FRAMES = 1800;
 const MAX_BYTES = 300 * 1024 * 1024;
@@ -60,8 +66,9 @@ function shortUrl(url) {
   }
 }
 
-// Avvia la registrazione della scheda. Restituisce { step(testo), stop() }: stop() scatta l'ultima foto,
-// chiude la sessione CDP e restituisce i dati da passare a encodeRunVideo/buildCaptions.
+// Avvia la registrazione della scheda. Restituisce { step(testo), hold(), release(), snap(), stop() }: hold() sospende
+// le foto mentre si legge una pagina, release() le riprende subito, snap() ne scatta una e la aspetta, stop() scatta
+// l'ultima, chiude la sessione CDP e restituisce i dati da passare a encodeRunVideo/buildCaptions.
 export async function startRunRecording(page, { framesDir }) {
   await mkdir(framesDir, { recursive: true });
   const cdp = await page.context().newCDPSession(page);
@@ -74,6 +81,8 @@ export async function startRunRecording(page, { framesDir }) {
   let stopped = false;
   let endedAt = 0;
   let timer = null;
+  let heldUntil = 0;
+  let lastShotMs = 0;
   let inFlight = null;
   let writes = Promise.resolve();
 
@@ -101,13 +110,24 @@ export async function startRunRecording(page, { framesDir }) {
     }
   };
   const capture = () => {
-    if (!inFlight) inFlight = shoot().finally(() => { inFlight = null; });
+    if (!inFlight) {
+      const begun = Date.now();
+      inFlight = shoot().finally(() => {
+        lastShotMs = Date.now() - begun;
+        inFlight = null;
+      });
+    }
     return inFlight;
   };
+  const schedule = (delay) => {
+    clearTimeout(timer);
+    if (!stopped) timer = setTimeout(loop, delay);
+  };
   const loop = async () => {
-    if (stopped) return;
+    const wait = heldUntil - Date.now();
+    if (wait > 0) return schedule(wait);
     await capture();
-    if (!stopped) timer = setTimeout(loop, unchanged >= 3 ? STATIC_INTERVAL_MS : FRAME_INTERVAL_MS);
+    schedule(Math.max(unchanged >= 3 ? STATIC_INTERVAL_MS : FRAME_INTERVAL_MS, lastShotMs * SLOW_SHOT_FACTOR));
   };
   const onNavigated = (frame) => {
     if (stopped || frame !== page.mainFrame()) return;
@@ -115,12 +135,26 @@ export async function startRunRecording(page, { framesDir }) {
     if (text) events.push({ t: Date.now() - startedAt, kind: 'page', text });
   };
   page.on('framenavigated', onNavigated);
-  loop();
+  schedule(FRAME_INTERVAL_MS);
 
   return {
     startedAt,
     step(text) {
       if (!stopped) events.push({ t: Date.now() - startedAt, kind: 'step', text: String(text).replace(/\s+/g, ' ').trim().slice(0, 240) });
+    },
+    hold() {
+      heldUntil = Date.now() + HOLD_MAX_MS;
+    },
+    release() {
+      heldUntil = 0;
+      schedule(0);
+    },
+    // Foto subito, aspettandola: per una pagina che il bot sta per lasciare (quella in cui si è fermato).
+    async snap() {
+      if (stopped) return;
+      heldUntil = 0;
+      await inFlight;
+      await capture();
     },
     async stop() {
       if (!stopped) {
