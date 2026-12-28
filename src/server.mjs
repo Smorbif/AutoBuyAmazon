@@ -166,7 +166,7 @@ function tryStartMonitoring(reason) {
 
 async function getContext() {
   if (!context) {
-    context = await chromium.launchPersistentContext(settings.profileDir, {
+    const launched = await chromium.launchPersistentContext(settings.profileDir, {
       // Su Linux senza schermo (es. VPS senza Xvfb) la finestra non può aprirsi: si ripiega su headless.
       headless: settings.headless || (process.platform === 'linux' && !process.env.DISPLAY),
       viewport: { width: 1440, height: 1000 },
@@ -175,9 +175,31 @@ async function getContext() {
       // riscaricherebbero e ricompilerebbero tutti gli script di Amazon.
       args: settings.blockImages ? ['--blink-settings=imagesEnabled=false', '--disable-remote-fonts'] : []
     });
-    context.on('close', () => { context = null; });
+    // Il confronto serve quando un browser scartato (discardBrowser) si chiude dopo che ne è già partito uno nuovo.
+    launched.on('close', () => { if (context === launched) context = null; });
+    context = launched;
   }
   return context;
+}
+
+// Attesa con un tempo massimo, per le operazioni del browser che non ne hanno uno proprio: se il browser non
+// risponde si prosegue comunque (la promessa abbandonata non produce errori non gestiti).
+function within(promise, ms, message) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+const TAB_TIMEOUT_MS = 15000;
+const BROWSER_CLOSE_TIMEOUT_MS = 40000;
+
+// Browser che non risponde più: lo si chiude (dopo 30 secondi Playwright ne termina il processo) e il prossimo
+// avviso ne avvia uno nuovo.
+async function discardBrowser(browserContext) {
+  if (context !== browserContext) return;
+  context = null;
+  logActivity('warning', 'Il browser usato per Amazon non risponde: lo chiudo e al prossimo avviso ne avvio uno nuovo.');
+  await within(browserContext.close(), BROWSER_CLOSE_TIMEOUT_MS, 'chiusura del browser non riuscita').catch(() => {});
 }
 
 // Scheda vuota già pronta per il prossimo avviso: aprirne una sul momento, su una VPS piccola, costa fino a un secondo.
@@ -193,13 +215,22 @@ async function takeTab(browserContext) {
     if (alive) return ready;
     ready.close().catch(() => {});
   }
-  return browserContext.newPage();
+  try {
+    return await within(browserContext.newPage(), TAB_TIMEOUT_MS, `Il browser non ha aperto una scheda entro ${TAB_TIMEOUT_MS / 1000} secondi; nessun ordine inviato.`);
+  } catch (error) {
+    await discardBrowser(browserContext);
+    throw error;
+  }
 }
 
+// Chiude la scheda del giro e lascia una scheda vuota per il prossimo avviso. Si usa anche quando la pagina non
+// risponde più: ogni passo ha un tempo massimo e, se la scheda non si chiude, si scarta tutto il browser.
 async function returnTab(page) {
   const browserContext = page.context();
-  if (!emptyTab(browserContext)) await browserContext.newPage().catch(() => {});
-  await page.close().catch(() => {});
+  // Prima la scheda vuota: con la finestra visibile, chiudere l'ultima scheda chiude anche il browser.
+  const blank = emptyTab(browserContext) || await within(browserContext.newPage(), TAB_TIMEOUT_MS, 'scheda non aperta').catch(() => null);
+  if (blank) await within(page.close(), TAB_TIMEOUT_MS, 'scheda non chiusa').catch(() => {});
+  if (!page.isClosed()) await discardBrowser(browserContext);
 }
 
 // Scritture una alla volta (il registro lo aggiornano anche il montaggio dei video e il pannello).
@@ -515,15 +546,121 @@ function outcomeStep(result) {
   }[result.status] || `Esito: ${result.status}`;
 }
 
+// "3 minuti", "1 minuto e 30 secondi", "45 secondi".
+function durationText(ms) {
+  const total = Math.round(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return [
+    minutes ? `${minutes} ${minutes === 1 ? 'minuto' : 'minuti'}` : '',
+    seconds || !minutes ? `${seconds} ${seconds === 1 ? 'secondo' : 'secondi'}` : ''
+  ].filter(Boolean).join(' e ');
+}
+
+// Dopo la chiusura della scheda, attesa massima per un giro che non termina da solo.
+const RUN_STOP_GRACE_MS = 3000;
+
+// Tempo massimo di un giro d'acquisto (RUN_TIMEOUT_SECONDS). Molte letture della pagina (page.evaluate,
+// locator.count, page.content, page.title) non hanno un tempo massimo: se la pagina smette di rispondere restano in
+// sospeso, e con loro il giro e tutti gli avvisi in coda. Allo scadere si chiude la scheda: le chiamate in sospeso
+// falliscono e il giro termina. Il video si monta dopo il giro e non rientra nel tempo.
+function startRunLimit(page, trigger) {
+  const startedAt = Date.now();
+  let plannedMs = settings.runTimeoutMs;
+  let timer = null;
+  let lastStep = '';
+  let abandon;
+  const abandoned = new Promise((resolve) => { abandon = resolve; });
+  // Il passaggio in corso finisce nel messaggio dello stop (anche quando il video è disattivato).
+  const showStep = trigger.step;
+  trigger.step = (text) => {
+    lastStep = String(text);
+    showStep?.(text);
+  };
+  const limit = {
+    // Tempo scaduto: da questo momento il giro non può più iniziare il clic finale.
+    expired: false,
+    // Allo scadere la pagina rispondeva ancora: giro troppo lungo, non pagina bloccata.
+    answering: false,
+    // Passaggio in corso allo scadere.
+    step: '',
+    // Chiusura della scheda dopo lo scadere (già conclusa se il tempo non è scaduto).
+    closing: Promise.resolve(),
+    get duration() {
+      return durationText(plannedMs);
+    },
+    // Attese previste dal bot che vanno oltre un giro normale (la verifica del pagamento della banca).
+    extend(ms) {
+      if (limit.expired) return;
+      plannedMs += ms;
+      arm();
+    },
+    // Attende una parte del giro; se dopo lo scadere non termina da sola, smette di aspettarla.
+    race: (promise) => Promise.race([promise, abandoned.then(() => { throw new Error('Tempo massimo del giro scaduto.'); })]),
+    clear() {
+      clearTimeout(timer);
+    }
+  };
+  const expire = async () => {
+    limit.expired = true;
+    limit.step = lastStep;
+    try {
+      // Serve solo a scegliere il messaggio: pagina che non risponde, oppure giro semplicemente troppo lungo.
+      limit.answering = await within(page.evaluate(() => true), 2000, 'nessuna risposta').catch(() => false);
+      await returnTab(page);
+    } catch {}
+    // Con la scheda chiusa le chiamate in sospeso falliscono e il giro termina da solo. Se entro pochi secondi non
+    // succede lo si lascia perdere: il clic finale non può più iniziare.
+    setTimeout(abandon, RUN_STOP_GRACE_MS).unref();
+  };
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { limit.closing = expire(); }, Math.max(0, startedAt + plannedMs - Date.now()));
+    timer.unref();
+  };
+  arm();
+  trigger.limit = limit;
+  return limit;
+}
+
+// Messaggio per registro e pannello quando il giro supera il tempo massimo: durata e passaggio del bot, senza testi
+// letti dalla pagina (niente nome, indirizzo o dati della carta). "cleanup": il tempo è scaduto dopo uno stop già
+// spiegato, durante lo spostamento in "Salva per dopo".
+function limitMessage(trigger, limit, { cleanup = false } = {}) {
+  const clicked = Boolean(trigger.finalClickStarted) && !cleanup;
+  let where = '';
+  let outcome = '';
+  if (clicked) {
+    where = `${trigger.finalClick ? 'dopo il' : 'durante il'} clic sul pulsante finale`;
+    outcome = 'L\'ordine può essere partito: controlla "I miei ordini" su Amazon.';
+  } else if (!cleanup) {
+    if (limit.step) where = `al passaggio «${limit.step.slice(0, 160)}»`;
+    outcome = 'Nessun ordine inviato.';
+  }
+  const stop = limit.answering
+    ? `Il giro è durato più del tempo massimo (${limit.duration}, RUN_TIMEOUT_SECONDS): interrotto${where ? ` ${where}` : ''}.`
+    : `La pagina di Amazon non rispondeva più: giro interrotto dopo ${limit.duration}${where ? `, ${where}` : ''}.`;
+  const cart = !clicked && trigger.addedToCart ? 'L\'articolo può essere rimasto nel carrello.' : '';
+  return [stop, outcome, cart].filter(Boolean).join(' ');
+}
+
 async function runTrigger(trigger) {
   const browserContext = await getContext();
   // Ogni avviso usa una scheda vuota, chiusa alla fine: il bot torna in attesa senza pagine Amazon aperte.
   const page = await takeTab(browserContext);
   const recording = await startTriggerVideo(page, trigger);
+  // Da qui il giro ha un tempo massimo: allo scadere la scheda viene chiusa e la coda degli avvisi prosegue.
+  const limit = startRunLimit(page, trigger);
   try {
-    const result = await runTriggerOnPage(page, trigger);
-    trigger.mark?.('conferma ordine');
-    trigger.reportTimings?.();
+    let result;
+    try {
+      result = await limit.race(runTriggerOnPage(page, trigger));
+      trigger.mark?.('conferma ordine');
+      trigger.reportTimings?.();
+    } catch (error) {
+      // Rilancia l'errore (evento "Fermato"), oppure dà "ordine da verificare" se il tempo è scaduto al clic finale.
+      result = await stoppedRun(page, trigger, recording, limit, error);
+    }
     if (trigger.snsFailed) {
       // Pagina salvata, se c'è, per capire perché: si scarica dal pannello.
       if (trigger.debugHtml) result.debugHtml = trigger.debugHtml;
@@ -532,13 +669,13 @@ async function runTrigger(trigger) {
     if (trigger.usedSubscribe && ['ordered', 'payment_declined', 'order_unconfirmed'].includes(result.status)) {
       result.subscribeSave = true;
       if (settings.subscribeCancel) {
-        const cancelled = await cancelSubscription(page, trigger);
+        const cancelled = await limit.race(cancelSubscription(page, trigger)).catch(() => false);
         result.subscriptionActive = !cancelled;
         if (cancelled) {
           result.note = [result.note, 'Ordinato con "Iscriviti e risparmia": abbonamento annullato subito dopo l\'ordine.'].filter(Boolean).join(' ');
           logActivity('success', `Abbonamento "Iscriviti e risparmia" di ${trigger.asin} annullato dopo l'ordine.`);
         } else {
-          result.debugImage = result.debugImage || await saveDebugScreenshot(page, trigger.notificationId);
+          result.debugImage = result.debugImage || await limit.race(saveDebugScreenshot(page, trigger.notificationId)).catch(() => null);
           result.note = [result.note, 'Abbonamento "Iscriviti e risparmia" ancora attivo (frequenza 6 mesi): annullalo da Account > Iscriviti e risparmia.'].filter(Boolean).join(' ');
           logActivity('warning', `Abbonamento "Iscriviti e risparmia" di ${trigger.asin} NON annullato automaticamente: annullalo a mano da Iscriviti e risparmia.`);
         }
@@ -548,35 +685,82 @@ async function runTrigger(trigger) {
         logActivity('success', `Ordine di ${trigger.asin} con "Iscriviti e risparmia" (6 mesi): ricordati di annullare l'abbonamento.`);
       }
     }
-    trigger.step?.(outcomeStep(result));
+    trigger.step?.(trigger.stoppedAtClick ? `Fermato: ${result.error}` : outcomeStep(result));
     return result;
-  } catch (error) {
+  } finally {
+    limit.clear();
+    // Se il tempo è scaduto, la scheda è già in chiusura: si aspetta che abbia finito.
+    await limit.closing;
+    // Ultima foto prima di chiudere la scheda; il video si monta dopo, senza bloccare il prossimo avviso.
+    const recorded = recording ? await within(recording.stop(), 45000, 'video non chiuso').catch(() => null) : null;
+    await returnTab(page);
+    if (recorded) queueTriggerVideo(trigger, recorded);
+  }
+}
+
+// Giro non riuscito: prepara l'errore per l'evento "Fermato" (motivo, schermata, articolo spostato in "Salva per dopo")
+// e lo rilancia. Se invece il tempo massimo è scaduto quando il clic finale era già iniziato, l'ordine può essere
+// partito: restituisce "ordine da verificare", così il pannello invita a controllare e non parla di mancato acquisto.
+async function stoppedRun(page, trigger, recording, limit, error) {
+  let failure = error;
+  // Tempo scaduto a clic finale già iniziato.
+  let unconfirmed = false;
+  if (limit.expired) {
+    // L'errore ricevuto è quello delle chiamate interrotte dalla chiusura della scheda: il motivo è il tempo scaduto.
+    await limit.closing;
+    unconfirmed = Boolean(trigger.finalClickStarted);
+    failure = new Error(limitMessage(trigger, limit));
+    if (!unconfirmed) trigger.step?.(`Fermato: ${failure.message}`);
+    trigger.mark?.('fino allo stop');
+    trigger.reportTimings?.();
+    if (trigger.debugHtml) failure.debugHtml = trigger.debugHtml;
+  } else {
     // Nel video basta il motivo: il percorso della schermata di debug resta nel registro e nel pannello.
     trigger.step?.(`Fermato: ${error.message.replace(/\s*Schermata salvata in [\s\S]*$/, '')}`);
     trigger.mark?.('fino allo stop');
     trigger.reportTimings?.();
-    // Nel video deve restare la pagina in cui il bot si è fermato, prima che il carrello ne prenda il posto.
-    if (trigger.addedToCart) await recording?.snap().catch(() => {});
-    // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
-    // (non se della pagina prodotto è stata caricata solo l'intestazione: le offerte lette sono nel registro)
-    if (!trigger.headerOnly) error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
     if (trigger.debugHtml) error.debugHtml = trigger.debugHtml;
-    // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
-    if (trigger.addedToCart && !page.isClosed()) {
-      trigger.step?.('Sposto l\'articolo dal carrello in "Salva per dopo"');
-      try {
-        const cart = await openCart(page, trigger, amazonBaseUrl(trigger.marketplaceHost));
-        const { moved } = await saveCartItemsForLater(page, trigger, cart, (line) => line.match);
-        if (moved) error.message += ' Articolo spostato in "Salva per dopo".';
-      } catch {}
+    // Anche questi passaggi leggono la pagina: se si blocca, il tempo massimo del giro li interrompe.
+    let moved = 0;
+    await limit.race((async () => {
+      // Nel video deve restare la pagina in cui il bot si è fermato, prima che il carrello ne prenda il posto.
+      if (trigger.addedToCart) await recording?.snap().catch(() => {});
+      // Schermata della pagina in cui il bot si è fermato, visibile dal pannello ("Vedi schermata").
+      // (non se della pagina prodotto è stata caricata solo l'intestazione: le offerte lette sono nel registro)
+      if (!trigger.headerOnly) error.debugImage = await saveDebugScreenshot(page, trigger.notificationId);
+      // Se il prodotto era già nel carrello, lo sposta in "Salva per dopo" per non bloccare gli avvisi successivi.
+      if (trigger.addedToCart && !page.isClosed()) {
+        trigger.step?.('Sposto l\'articolo dal carrello in "Salva per dopo"');
+        try {
+          const cart = await openCart(page, trigger, amazonBaseUrl(trigger.marketplaceHost));
+          ({ moved } = await saveCartItemsForLater(page, trigger, cart, (line) => line.match));
+          if (moved) error.message += ' Articolo spostato in "Salva per dopo".';
+        } catch {}
+      }
+    })()).catch(() => {});
+    // Tempo scaduto durante questi passaggi (se l'articolo è già stato spostato non c'è altro da dire).
+    if (limit.expired && !moved) {
+      await limit.closing;
+      unconfirmed = Boolean(trigger.finalClickStarted);
+      if (unconfirmed) {
+        failure = new Error(limitMessage(trigger, limit));
+        if (error.debugImage) failure.debugImage = error.debugImage;
+        if (error.debugHtml) failure.debugHtml = error.debugHtml;
+      } else {
+        error.message += ` ${limitMessage(trigger, limit, { cleanup: true })}`;
+      }
     }
-    throw error;
-  } finally {
-    // Ultima foto prima di chiudere la scheda; il video si monta dopo, senza bloccare il prossimo avviso.
-    const recorded = recording ? await recording.stop().catch(() => null) : null;
-    await returnTab(page);
-    if (recorded) queueTriggerVideo(trigger, recorded);
   }
+  if (!unconfirmed) throw failure;
+  trigger.stoppedAtClick = true;
+  return {
+    status: 'order_unconfirmed',
+    offerCents: trigger.offerCents,
+    finalTotalCents: trigger.finalTotalCents,
+    error: failure.message,
+    ...(failure.debugImage ? { debugImage: failure.debugImage } : {}),
+    ...(failure.debugHtml ? { debugHtml: failure.debugHtml } : {})
+  };
 }
 
 // Pagina intermedia di Amazon "Fai clic sul pulsante qui sotto per continuare a fare acquisti"
@@ -854,6 +1038,11 @@ async function runTriggerOnPage(page, trigger) {
   }
 
   trigger.step?.(`Totale ${formatMarketplacePrice(finalTotal, trigger.currency)} entro il limite: premo il pulsante finale per ordinare`);
+  // Oltre il tempo massimo del giro il bot non ordina più. Da qui in poi, se il giro viene interrotto, l'ordine può
+  // essere partito: l'evento lo dice (stoppedRun).
+  if (trigger.limit?.expired) throw new Error('Tempo massimo del giro scaduto prima del clic finale; ordine non inviato.');
+  trigger.finalTotalCents = finalTotal;
+  trigger.finalClickStarted = true;
   // Senza aspettare la risposta di Amazon (noWaitAfter): nel video la foto del riepilogo si scatta subito dopo il clic.
   await submit.click({ noWaitAfter: true });
   trigger.finalClick = seconds(startedAt);
@@ -882,6 +1071,8 @@ async function runTriggerOnPage(page, trigger) {
     if (!verifyNotified && (VERIFY_TEXT.test(text) || /\/(?:cpe|ap)\/.*(?:3ds|verif|challenge|authenticat)/i.test(url))) {
       verifyNotified = true;
       deadline = Math.max(deadline, Date.now() + 180000);
+      // I minuti concessi per approvare il pagamento non devono far scattare il tempo massimo del giro.
+      trigger.limit?.extend(180000);
       logActivity('warning', `Verifica del pagamento in corso per ${trigger.asin}: se la banca lo chiede, approva il pagamento nella sua app entro 3 minuti.`);
     }
     if (CONFIRMED_URL.test(url) || (!/\/(?:checkout|gp\/buy\/spc)\//i.test(url) && CONFIRMED_TEXT.test(text))) {
@@ -1315,6 +1506,7 @@ async function persistConfig(input) {
     `SUBSCRIBE_SAVE=${settings.subscribeSave}`,
     `SUBSCRIBE_CANCEL=${settings.subscribeCancel}`,
     `RECORD_VIDEO=${settings.recordVideo}`,
+    `RUN_TIMEOUT_SECONDS=${settings.runTimeoutMs / 1000}`,
     `AMAZON_AFFILIATE_TAGS=${Object.entries(settings.affiliateTags || {}).map(([host, tag]) => `${host}=${tag}`).join(',')}`,
     ''
   ];
@@ -1633,7 +1825,9 @@ const server = http.createServer(async (request, response) => {
       const outcome = {
         dry_run: ['success', `Prova riuscita: ${trigger.asin} su ${market} disponibile a ${price}. Nessun ordine inviato (acquisto automatico disattivato).`],
         ordered: ['success', `Ordine completato: ${trigger.asin} su ${market} a ${price}.`],
-        order_unconfirmed: ['warning', `Ordine ${trigger.asin} su ${market} probabilmente inviato, ma senza conferma: verifica in I miei ordini su Amazon.`],
+        order_unconfirmed: ['warning', trigger.stoppedAtClick
+          ? `Avviso ${trigger.asin} su ${market}: ${result.error}`
+          : `Ordine ${trigger.asin} su ${market} probabilmente inviato, ma senza conferma: verifica in I miei ordini su Amazon.`],
         payment_declined: ['success', `Ordine ${result.orderId || ''} creato: ${trigger.asin} su ${market} a ${price}. Pagamento da completare a mano su Amazon.`]
       }[result.status];
       if (outcome) logActivity(outcome[0], outcome[1]);
