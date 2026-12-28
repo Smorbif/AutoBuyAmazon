@@ -461,7 +461,20 @@ export async function readTotalCents(page, currency, label) {
 }
 
 // options.seen tiene lo stato tra una lettura e l'altra della stessa pagina.
-function checkoutInPage(options, expired, readTotals) {
+// Frase con cui Amazon dice che la quantità richiesta non è più disponibile, cercata in un testo della pagina. Di un
+// avviso breve (whole) si riporta tutto il testo; altrimenti solo la frase trovata e la successiva, senza ciò che la
+// precede: accanto, nel checkout, ci sono il nome e l'indirizzo del destinatario.
+function goneNoteInPage(text, source, whole) {
+  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  const match = source ? flat.match(new RegExp(source, 'i')) : null;
+  if (!match) return '';
+  return (whole && flat.length <= 220 ? flat : flat.slice(match.index).split(/(?<=[.!?])\s/).slice(0, 2).join(' ')).slice(0, 220);
+}
+
+// Avvisi di errore e di avvertimento di Amazon (riquadri e messaggi accanto ai campi).
+const PROBLEM_ALERTS = '.a-alert-error, .a-alert-warning, .a-alert-inline-error, .a-alert-inline-warning';
+
+function checkoutInPage(options, expired, readTotals, goneNote) {
   const seen = options.seen;
   const now = Date.now();
   const loaded = document.readyState !== 'loading';
@@ -483,25 +496,38 @@ function checkoutInPage(options, expired, readTotals) {
   const signIn = /\/ap\/(?:signin|mfa|cvf)|\/signin/i.test(location.pathname);
   // Nel riepilogo (…/spc) il pulsante può comparire dopo qualche secondo; le pagine intermedie hanno già tutto.
   const other = loaded && !button && (signIn || now - seen.loadedAt >= (/\/spc\b/i.test(location.pathname) ? options.patience : options.otherAfter));
-  if (!ready && !other && !expired) return null;
+  // "La quantità richiesta non è più disponibile": l'articolo è stato venduto nel frattempo e il pulsante finale non
+  // arriverà, quindi si risponde subito.
+  let gone = '';
+  if (loaded && !button && options.gone) {
+    for (const element of document.querySelectorAll(options.alerts)) {
+      gone = visible(element) ? goneNote(element.innerText, options.gone, true) : '';
+      if (gone) break;
+    }
+  }
+  if (!ready && !other && !gone && !expired) return null;
   return {
     button,
     summary: String(document.body?.innerText || ''),
-    hasLink: Boolean(document.querySelector(`a[href*="${options.asin}"], [data-asin="${options.asin}"]`))
+    hasLink: Boolean(document.querySelector(`a[href*="${options.asin}"], [data-asin="${options.asin}"]`)),
+    gone
   };
 }
 
 /**
  * Aspetta il riepilogo del checkout e lo legge in un colpo solo: pulsante finale visibile (button) e totale fermo da
  * mezzo secondo, cioè che non sta ancora cambiando. Senza pulsante finale risponde dopo qualche secondo a pagina
- * caricata (pagina intermedia, accesso richiesto…) o, al massimo, a tempo scaduto. Se la lettura in pagina dà errore
- * (error), il pulsante finale si aspetta con i comandi normali di Playwright, uno alla volta, per 15 secondi al massimo.
+ * caricata (pagina intermedia, accesso richiesto…) o, al massimo, a tempo scaduto; subito, con il testo in gone, se un
+ * avviso di Amazon dice che la quantità richiesta non è più disponibile (gone è l'espressione che riconosce la frase).
+ * Se la lettura in pagina dà errore (error), il pulsante finale si aspetta con i comandi normali di Playwright, uno
+ * alla volta, per 15 secondi al massimo.
  */
-export async function readCheckout(page, { asin, placeOrder, totalLabel, timeout, otherAfter = 3000 }) {
-  const reader = `(options, expired) => (${checkoutInPage})(options, expired, ${totalsInPage})`;
-  const options = { asin, placeOrder, totalLabel: totalLabel.source, settle: 500, patience: 10000, otherAfter, seen: { loadedAt: 0, key: '', since: 0 } };
+export async function readCheckout(page, { asin, placeOrder, totalLabel, gone, timeout, otherAfter = 3000 }) {
+  const reader = `(options, expired) => (${checkoutInPage})(options, expired, ${totalsInPage}, ${goneNoteInPage})`;
+  const options = { asin, placeOrder, totalLabel: totalLabel.source, gone: gone?.source || '', alerts: PROBLEM_ALERTS, settle: 500, patience: 10000, otherAfter,
+    seen: { loadedAt: 0, key: '', since: 0 } };
   try {
-    return (await readWhenReady(page, reader, options, { timeout, pause: 200 })) || { button: false, summary: '', hasLink: false };
+    return (await readWhenReady(page, reader, options, { timeout, pause: 200 })) || { button: false, summary: '', hasLink: false, gone: '' };
   } catch (error) {
     // Senza questo ripiego la risposta sarebbe un "nessun pulsante" immediato, a pagina non ancora arrivata.
     const count = (selector) => page.locator(selector).count().catch(() => 0);
@@ -512,6 +538,7 @@ export async function readCheckout(page, { asin, placeOrder, totalLabel, timeout
       button,
       summary: await page.locator('body').innerText({ timeout: 5000 }).catch(() => ''),
       hasLink: await count(`a[href*="${asin}"], [data-asin="${asin}"]`) > 0,
+      gone: '',
       error: String(error.message).split('\n')[0].slice(0, 160)
     };
   }
@@ -521,7 +548,7 @@ export async function readCheckout(page, { asin, placeOrder, totalLabel, timeout
 
 // Solo testi dell'interfaccia di Amazon (titolo, intestazione, avvisi, pulsanti): il resto di una pagina del checkout
 // contiene nome, indirizzo e carta, che nel registro non devono finire.
-function shownInPage({ placeOrder, robot }) {
+function shownInPage({ placeOrder, robot, gone, alerts }, goneNote) {
   const visible = (element) => {
     const rect = element.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility !== 'hidden';
@@ -547,7 +574,8 @@ function shownInPage({ placeOrder, robot }) {
   const body = String(document.body?.innerText || '');
   const cart = Boolean(document.querySelector('#sc-active-cart'));
   // Fuori dal carrello solo errori e avvertimenti: un avviso informativo del checkout può riportare l'indirizzo.
-  const serious = all('.a-alert-error, .a-alert-warning, .a-alert-inline-error, .a-alert-inline-warning');
+  const serious = all(alerts);
+  const goneAlert = serious.filter(visible).map((element) => goneNote(element.innerText, gone, true)).find(Boolean);
   return {
     path: location.pathname,
     title: clean(document.title, 80),
@@ -558,7 +586,8 @@ function shownInPage({ placeOrder, robot }) {
     captcha: Boolean(document.querySelector('#captchacharacters')),
     robot: Boolean(document.querySelector('form[action*="validateCaptcha"]')) || (body.length < 600 && new RegExp(robot, 'i').test(body)),
     hiddenFinal: finals.length > 0 && !finals.some(visible),
-    loading: document.readyState !== 'complete'
+    loading: document.readyState !== 'complete',
+    gone: goneAlert || goneNote(body, gone, false)
   };
 }
 
@@ -566,12 +595,13 @@ function shownInPage({ placeOrder, robot }) {
  * Che cosa mostra la pagina aperta, per spiegare nel registro perché il bot si è fermato: indirizzo, titolo, intestazione,
  * avvisi e pulsanti visibili (heading, alerts, buttons), più i casi già noti: carrello (cart), controllo anti-robot
  * (robot, captcha), pulsante finale presente ma non visibile (hiddenFinal), pagina non ancora arrivata per intero
- * (loading). Null se la pagina non si lascia leggere.
+ * (loading), frase di Amazon sulla quantità non più disponibile (gone). Null se la pagina non si lascia leggere.
  */
-export async function readShownPage(page, { placeOrder, robot }) {
+export async function readShownPage(page, { placeOrder, robot, gone }) {
   // Serve solo al messaggio dello stop: se la pagina non risponde entro 5 secondi si rinuncia alla descrizione.
   let timer;
   const late = new Promise((resolve) => { timer = setTimeout(resolve, 5000, null); });
-  const read = page.evaluate(shownInPage, { placeOrder, robot: robot.source }).catch(() => null);
+  const options = { placeOrder, robot: robot.source, gone: gone?.source || '', alerts: PROBLEM_ALERTS };
+  const read = page.evaluate(inPageCall(shownInPage, JSON.stringify(options), goneNoteInPage)).catch(() => null);
   return Promise.race([read, late]).finally(() => clearTimeout(timer));
 }

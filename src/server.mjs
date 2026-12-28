@@ -615,6 +615,22 @@ async function gotoAmazon(page, url, options) {
 }
 
 const SIGN_IN_URL = /\/ap\/(?:signin|mfa|cvf)|\/signin/i;
+// Checkout: "la quantità richiesta non è più disponibile", cioè l'articolo è stato venduto nel frattempo. Per ogni lingua
+// la parola per "quantità" e la frase per "non più disponibile"; la coppia inglese è quella vista sul sito, le altre sono
+// traduzioni non ancora viste, che al peggio non vengono riconosciute.
+const QUANTITY_GONE_WORDS = [
+  ['quantity', 'no longer available'],
+  ['quantità', 'non è più disponibil'],
+  ['menge', 'nicht mehr (?:verfügbar|lieferbar|vorrätig)'],
+  ['quantité', 'n[\'’]est plus disponible'],
+  ['cantidad', 'ya no está disponible'],
+  ['aantal|hoeveelheid', 'niet (?:meer|langer) (?:beschikbaar|leverbaar)'],
+  ['ilość', 'nie jest już dostępn'],
+  ['antal|kvantitet', 'inte längre tillgänglig']
+];
+// Tra la parola e la frase non c'è un'altra "quantità": così il testo riconosciuto parte dalla frase di Amazon e non
+// dall'etichetta "Quantità:" che nella pagina la precede, seguita dal nome e dall'indirizzo del destinatario.
+const QUANTITY_GONE_TEXT = new RegExp(QUANTITY_GONE_WORDS.map(([noun, gone]) => `(?:${noun})(?:(?!${noun})[^.!?]){0,80}${gone}`).join('|'), 'i');
 const CHECKOUT_URL = /\/(?:checkout|gp\/buy)\//i;
 const SIGNED_OUT = /^\s*(?:hello,?\s*sign in|ciao,?\s*accedi|hallo,?\s*anmelden|bonjour,?\s*identifiez-vous|hola,?\s*identif[ií]cate|sign in|accedi|anmelden)/i;
 
@@ -794,10 +810,10 @@ async function runTriggerOnPage(page, trigger) {
   let checkout;
   let submit;
   for (let pressed = 0, waited = false; ;) {
-    checkout = await readCheckout(page, { asin: trigger.asin, placeOrder: PLACE_ORDER_SELECTOR, totalLabel: ORDER_TOTAL_LABEL,
+    checkout = await readCheckout(page, { asin: trigger.asin, placeOrder: PLACE_ORDER_SELECTOR, totalLabel: ORDER_TOTAL_LABEL, gone: QUANTITY_GONE_TEXT,
       timeout: Math.max(0, checkoutDeadline - Date.now()), otherAfter: waited ? 12000 : 3000 });
     submit = await findFinalButton(page, checkout.button);
-    if (submit || SIGN_IN_URL.test(page.url()) || Date.now() >= checkoutDeadline) break;
+    if (submit || checkout.gone || SIGN_IN_URL.test(page.url()) || Date.now() >= checkoutDeadline) break;
     const next = page.locator('input[type="submit"], button, a.a-button-text, span.a-button-inner, a').filter({ hasText: CONTINUE_TEXT }).first();
     const nextByRole = page.getByRole('button', { name: CONTINUE_TEXT }).first();
     const target = (await nextByRole.count().catch(() => 0)) ? nextByRole : next;
@@ -822,9 +838,12 @@ async function runTriggerOnPage(page, trigger) {
   }
   if (amazonMarketplaceFromUrl(page.url()) !== trigger.marketplaceHost) throw new Error('Checkout fuori dal marketplace indicato dall’avviso Keepa; ordine non inviato.');
   if (!submit) {
+    const shown = await readShownPage(page, { placeOrder: PLACE_ORDER_SELECTOR, robot: CONTINUE_SHOPPING, gone: QUANTITY_GONE_TEXT });
+    const gone = checkout.gone || shown?.gone;
+    if (gone) throw new Error(`Articolo non più disponibile: al checkout Amazon ha scritto ${quotePageText(gone, trigger)}. Ordine non inviato.`);
     throw new Error(`${direct
       ? 'Pulsante finale non riconosciuto; ordine non inviato.'
-      : 'Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.'}${await shownPageNote(page, trigger)}`);
+      : 'Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.'}${shownPageNote(shown, trigger)}`);
   }
   // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, titolo del prodotto o ASIN nell'HTML.
   const summaryText = normalizeText(checkout.summary);
@@ -1155,15 +1174,21 @@ function leavePage(page, url, timeout) {
   return page.waitForURL((current) => current.href !== url, { waitUntil: 'commit', timeout }).then(() => true, () => false);
 }
 
-// Frase per il registro e il pannello: che cosa mostra Amazon nella pagina in cui il bot si è fermato. Così lo stop si
-// spiega da solo, senza aprire la schermata (che al checkout contiene indirizzo e carta).
-async function shownPageNote(page, trigger) {
-  const shown = await readShownPage(page, { placeOrder: PLACE_ORDER_SELECTOR, robot: CONTINUE_SHOPPING });
+// Un testo letto dalla pagina, tra virgolette: senza il nome dell'account e senza numeri lunghi (ordini, ultime cifre
+// di una carta).
+function quotePageText(text, trigger) {
+  return `«${withoutAccountName(text, trigger).replace(/\d{3,}/g, '…')}»`;
+}
+
+// Frase per il registro e il pannello: che cosa mostra Amazon nella pagina in cui il bot si è fermato (shown, letta
+// con readShownPage). Così lo stop si spiega da solo, senza aprire la schermata (che al checkout contiene indirizzo e
+// carta).
+function shownPageNote(shown, trigger) {
   if (!shown) return '';
-  if (shown.captcha) return ' Amazon ha chiesto un CAPTCHA (controllo anti-robot): aprilo da noVNC e risolvilo.';
+  // Il browser del bot di norma non carica le immagini: il CAPTCHA si risolve nella finestra di accesso, che le mostra.
+  if (shown.captcha) return ` Amazon ha chiesto un CAPTCHA (controllo anti-robot): premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e, se Amazon lo ripropone, risolvilo in quella finestra.`;
   if (shown.robot) return ' Amazon ha mostrato la pagina "Continua con gli acquisti" (controllo anti-robot).';
-  // Niente nome dell'account né numeri lunghi (ordini, ultime cifre di una carta).
-  const quote = (text) => `«${withoutAccountName(text, trigger).replace(/\d{3,}/g, '…')}»`;
+  const quote = (text) => quotePageText(text, trigger);
   const address = shown.path.replace(/\/p-[\d-]+/g, '/…').replace(/\d{6,}/g, '…').slice(0, 80);
   const parts = [shown.cart ? 'è rimasto sul carrello' : `ha mostrato la pagina ${quote(shown.heading || shown.title || 'senza titolo')} (${address})`];
   if (shown.alerts.length) parts.push(`${shown.alerts.length > 1 ? 'avvisi' : 'avviso'}: ${shown.alerts.map(quote).join(', ')}`);
