@@ -106,6 +106,8 @@ export function reloadSettings() {
     subscribeCancel: /^true$/i.test(process.env.SUBSCRIBE_CANCEL || 'false'),
     // Video di ogni giro d'acquisto (una foto della scheda al secondo, montate dopo l'acquisto), dal pannello.
     recordVideo: !/^false$/i.test(process.env.RECORD_VIDEO || 'true'),
+    // Tempo massimo di un giro d'acquisto, in secondi (da 60 a 3600): oltre, la scheda viene chiusa e la coda prosegue.
+    runTimeoutMs: Math.round(Math.min(3600, Math.max(60, Number.parseFloat(process.env.RUN_TIMEOUT_SECONDS ?? '180') || 180)) * 1000),
     // Tag affiliato Amazon (programma Associates), vuoto = disattivato. Formato:
     // AMAZON_AFFILIATE_TAGS="amazon.it=mio-21,amazon.de=mio0b-21" oppure "*=mio-21" per tutti i marketplace.
     affiliateTags: parseAffiliateTags(process.env.AMAZON_AFFILIATE_TAGS || ''),

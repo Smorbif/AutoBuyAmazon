@@ -71,7 +71,9 @@ function shortUrl(url) {
 // l'ultima, chiude la sessione CDP e restituisce i dati da passare a encodeRunVideo/buildCaptions.
 export async function startRunRecording(page, { framesDir }) {
   await mkdir(framesDir, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
+  // Anche l'apertura e la chiusura della sessione hanno un tempo massimo: se il browser non risponde, il giro non
+  // deve restare fermo per il video.
+  const cdp = await withTimeout(page.context().newCDPSession(page), CAPTURE_TIMEOUT_MS);
   const startedAt = Date.now();
   const frames = [];
   const events = [];
@@ -165,7 +167,7 @@ export async function startRunRecording(page, { framesDir }) {
         await inFlight;
         await capture();
         endedAt = Date.now();
-        await cdp.detach().catch(() => {});
+        await withTimeout(cdp.detach(), CAPTURE_TIMEOUT_MS).catch(() => {});
         await writes;
       }
       return { framesDir, frames, events, startedAt, endedAt };
