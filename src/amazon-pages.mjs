@@ -494,10 +494,84 @@ function checkoutInPage(options, expired, readTotals) {
 /**
  * Aspetta il riepilogo del checkout e lo legge in un colpo solo: pulsante finale visibile (button) e totale fermo da
  * mezzo secondo, cioè che non sta ancora cambiando. Senza pulsante finale risponde dopo qualche secondo a pagina
- * caricata (pagina intermedia, accesso richiesto…) o, al massimo, a tempo scaduto.
+ * caricata (pagina intermedia, accesso richiesto…) o, al massimo, a tempo scaduto. Se la lettura in pagina dà errore
+ * (error), il pulsante finale si aspetta con i comandi normali di Playwright, uno alla volta, per 15 secondi al massimo.
  */
 export async function readCheckout(page, { asin, placeOrder, totalLabel, timeout, otherAfter = 3000 }) {
   const reader = `(options, expired) => (${checkoutInPage})(options, expired, ${totalsInPage})`;
   const options = { asin, placeOrder, totalLabel: totalLabel.source, settle: 500, patience: 10000, otherAfter, seen: { loadedAt: 0, key: '', since: 0 } };
-  return (await readWhenReady(page, reader, options, { timeout, pause: 200 }).catch(() => null)) || { button: false, summary: '', hasLink: false };
+  try {
+    return (await readWhenReady(page, reader, options, { timeout, pause: 200 })) || { button: false, summary: '', hasLink: false };
+  } catch (error) {
+    // Senza questo ripiego la risposta sarebbe un "nessun pulsante" immediato, a pagina non ancora arrivata.
+    const count = (selector) => page.locator(selector).count().catch(() => 0);
+    const button = await page.locator(placeOrder).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: Math.min(timeout, 15000) }).then(() => true, () => false);
+    // Il totale può cambiare ancora per un istante dopo la comparsa del pulsante.
+    if (button) await page.waitForTimeout(500).catch(() => {});
+    return {
+      button,
+      summary: await page.locator('body').innerText({ timeout: 5000 }).catch(() => ''),
+      hasLink: await count(`a[href*="${asin}"], [data-asin="${asin}"]`) > 0,
+      error: String(error.message).split('\n')[0].slice(0, 160)
+    };
+  }
+}
+
+// --- Pagina inattesa ------------------------------------------------------------------------------------
+
+// Solo testi dell'interfaccia di Amazon (titolo, intestazione, avvisi, pulsanti): il resto di una pagina del checkout
+// contiene nome, indirizzo e carta, che nel registro non devono finire.
+function shownInPage({ placeOrder, robot }) {
+  const visible = (element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility !== 'hidden';
+  };
+  const clean = (value, length) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, length);
+  const all = (selector) => [...document.querySelectorAll(selector)];
+  const collect = (elements, most, read) => {
+    const list = [];
+    for (const element of elements) {
+      const text = list.length < most && visible(element) ? read(element) : '';
+      if (text && !list.includes(text)) list.push(text);
+    }
+    return list;
+  };
+  // Ogni pulsante una volta sola (quelli di Amazon hanno il comando vero dentro un contenitore), prima i principali.
+  const buttons = all('.a-button, button, input[type="submit"], input[type="button"], a.a-button-text')
+    .filter((element) => !element.parentElement?.closest('.a-button, button'));
+  const label = (element) => {
+    const text = clean(element.matches('input') ? element.value || element.getAttribute('aria-label') : element.innerText || element.getAttribute('aria-label'), 40);
+    return text && element.matches('.a-button-disabled, :disabled') ? `${text} (disattivato)` : text;
+  };
+  const finals = all(placeOrder);
+  const body = String(document.body?.innerText || '');
+  const cart = Boolean(document.querySelector('#sc-active-cart'));
+  // Fuori dal carrello solo errori e avvertimenti: un avviso informativo del checkout può riportare l'indirizzo.
+  const serious = all('.a-alert-error, .a-alert-warning, .a-alert-inline-error, .a-alert-inline-warning');
+  return {
+    path: location.pathname,
+    title: clean(document.title, 80),
+    heading: collect(all('h1'), 1, (element) => clean(element.innerText, 80))[0] || '',
+    alerts: collect(cart ? [...serious, ...all('.a-alert')] : serious, 2, (element) => clean(element.innerText, 160)),
+    buttons: collect([...buttons.filter((element) => element.matches('.a-button-primary')), ...buttons], 6, label),
+    cart,
+    captcha: Boolean(document.querySelector('#captchacharacters')),
+    robot: Boolean(document.querySelector('form[action*="validateCaptcha"]')) || (body.length < 600 && new RegExp(robot, 'i').test(body)),
+    hiddenFinal: finals.length > 0 && !finals.some(visible),
+    loading: document.readyState !== 'complete'
+  };
+}
+
+/**
+ * Che cosa mostra la pagina aperta, per spiegare nel registro perché il bot si è fermato: indirizzo, titolo, intestazione,
+ * avvisi e pulsanti visibili (heading, alerts, buttons), più i casi già noti: carrello (cart), controllo anti-robot
+ * (robot, captcha), pulsante finale presente ma non visibile (hiddenFinal), pagina non ancora arrivata per intero
+ * (loading). Null se la pagina non si lascia leggere.
+ */
+export async function readShownPage(page, { placeOrder, robot }) {
+  // Serve solo al messaggio dello stop: se la pagina non risponde entro 5 secondi si rinuncia alla descrizione.
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, 5000, null); });
+  const read = page.evaluate(shownInPage, { placeOrder, robot: robot.source }).catch(() => null);
+  return Promise.race([read, late]).finally(() => clearTimeout(timer));
 }

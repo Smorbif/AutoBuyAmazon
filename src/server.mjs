@@ -7,7 +7,7 @@ import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/p
 import { chromium } from 'playwright';
 import { classifyAmazonOffer, offerMatchesCondition, describeCondition } from './offer-condition.mjs';
 import { startRunRecording, encodeRunVideo, buildCaptions, VIDEO_FILE } from './run-video.mjs';
-import { firstAmount, readProduct, readCoupon, redeemCoupon, COUPON_ATTR, submitProductForm, BUY_NOW, ADD_TO_CART, readOffers, OFFERS_PER_PAGE, submitOfferForm, readCart, submitCart, saveLineForLater, setLineQuantityToOne, readTotalCents, readCheckout } from './amazon-pages.mjs';
+import { firstAmount, readProduct, readCoupon, redeemCoupon, COUPON_ATTR, submitProductForm, BUY_NOW, ADD_TO_CART, readOffers, OFFERS_PER_PAGE, submitOfferForm, readCart, submitCart, saveLineForLater, setLineQuantityToOne, readTotalCents, readCheckout, readShownPage } from './amazon-pages.mjs';
 import { settings, projectRoot, reloadSettings, amazonBaseUrl, amazonMarketplaceFromUrl, normalizeText, extractMarketplaceMinor, formatMarketplacePrice, validateTrigger, persistEnvValue, normalizeAmazonMarketplaceHost, EU_AMAZON_MARKETPLACES, AMAZON_MARKETPLACE_LABELS, readAmazonMarkets, recordAmazonMarket, forgetAmazonMarket, affiliateTagFor } from './common.mjs';
 
 await mkdir(settings.profileDir, { recursive: true });
@@ -72,6 +72,9 @@ function humanizeChildLine(rawLine, level, stack) {
     [/Connessione Telegram ripristinata/i, { level: 'success', message: 'Telegram: connessione ripristinata.' }],
     [/Maximum reconnection retries reached/i, { level: 'error', message: 'Telegram: tentativi di riconnessione esauriti.' }],
     [/\[(?:INFO|DEBUG)\]/i, null],
+    // Un canale molto attivo seguito dall'account: teleproto consegna solo i suoi messaggi più recenti. Non riguarda la
+    // chat di Keepa, che è una chat privata e viene comunque riletta ogni minuto.
+    [/Channel \d+ difference is too long/i, null],
     [/\[WARN\]\s*-?\s*\[?(.*?)\]?$/i, (m) => ({ level: 'warning', message: `Telegram: ${m[1]}` })],
     [/\[ERROR\]\s*-?\s*\[?(.*?)\]?$/i, (m) => ({ level: 'error', message: `Telegram: ${m[1]}` })],
     [/Ascolto locale delle notifiche Keepa Telegram/i, { level: 'success', message: 'In ascolto degli avvisi Keepa su Telegram.' }],
@@ -808,6 +811,7 @@ async function runTriggerOnPage(page, trigger) {
     } else if (waited) break;
     else waited = true;
   }
+  if (checkout.error) logActivity('warning', `Checkout di ${trigger.asin}: lettura veloce della pagina non riuscita (${checkout.error}); pulsante finale cercato con i controlli normali.`);
   // Gli script del checkout devono essere pronti prima del clic finale: si aspetta in parallelo ai controlli, al massimo 3 secondi.
   const scriptsReady = page.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
 
@@ -817,9 +821,11 @@ async function runTriggerOnPage(page, trigger) {
     throw new Error(`Al checkout Amazon chiede di confermare la password; nessun ordine inviato. Premi il pulsante ${AMAZON_MARKETPLACE_LABELS[trigger.marketplaceHost] || trigger.marketplaceHost} nella scheda Amazon del pannello e conferma la password (spunta "Resta connesso").`);
   }
   if (amazonMarketplaceFromUrl(page.url()) !== trigger.marketplaceHost) throw new Error('Checkout fuori dal marketplace indicato dall’avviso Keepa; ordine non inviato.');
-  if (!submit) throw new Error(direct
-    ? 'Pulsante finale non riconosciuto; ordine non inviato.'
-    : 'Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.');
+  if (!submit) {
+    throw new Error(`${direct
+      ? 'Pulsante finale non riconosciuto; ordine non inviato.'
+      : 'Dopo "Procedi all\'ordine" Amazon non ha mostrato il riepilogo del checkout (nessun pulsante finale); ordine non inviato.'}${await shownPageNote(page, trigger)}`);
+  }
   // Il checkout attuale spesso mostra gli articoli senza link: verifica con link, titolo del prodotto o ASIN nell'HTML.
   const summaryText = normalizeText(checkout.summary);
   const titleMatches = (title) => {
@@ -965,6 +971,12 @@ function saveProductHtml(page, trigger) {
 
 const SNS_LABEL = /iscriviti e risparmia|subscribe (?:&|and) save|spar-abo|prévoyez et économisez|suscríbete y ahorra|abonneer en bespaar|subskrybuj i oszczędzaj|prenumerera och spara/i;
 
+// Il nome dell'account, letto nella pagina prodotto, non deve restare nei file e nei messaggi di debug.
+function withoutAccountName(text, trigger) {
+  const name = String(trigger.accountName || '').trim();
+  return name.length >= 3 ? text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[nome]') : text;
+}
+
 // Salva in data/debug l'HTML della prima zona trovata tra i selettori, più le finestre di Amazon aperte fuori da
 // essa, senza dati personali: niente menu di Amazon, script, indirizzo di consegna né valori dei campi nascosti
 // (token di sessione), e il nome dell'account diventa [nome]. Restituisce il nome del file (null se non salvato).
@@ -985,8 +997,7 @@ async function saveDebugHtml(page, trigger, selectors) {
       return `<!-- ${location.pathname} · ${box.id ? `#${box.id}` : box.tagName.toLowerCase()} · pannello "Tutte le offerte": ${panel ? 'presente' : 'assente'} · finestre aperte: ${popovers.length} -->\n${parts.join('\n<!-- finestra aperta -->\n')}`;
     }, selectors);
     if (!html) return null;
-    const name = String(trigger.accountName || '').trim();
-    if (name.length >= 3) html = html.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[nome]');
+    html = withoutAccountName(html, trigger);
     const dir = path.join(settings.dataDir, DEBUG_DIR_NAME);
     await mkdir(dir, { recursive: true });
     const file = `sns-${String(trigger.asin).replace(/[^A-Za-z0-9]/g, '')}-${Date.now()}.html`;
@@ -1142,6 +1153,24 @@ const readCartPage = (page, trigger) => readCart(page, trigger.asin, ORDER_TOTAL
 // Aspetta che la scheda lasci la pagina indicata: finché Amazon non risponde, quella vecchia resta a schermo.
 function leavePage(page, url, timeout) {
   return page.waitForURL((current) => current.href !== url, { waitUntil: 'commit', timeout }).then(() => true, () => false);
+}
+
+// Frase per il registro e il pannello: che cosa mostra Amazon nella pagina in cui il bot si è fermato. Così lo stop si
+// spiega da solo, senza aprire la schermata (che al checkout contiene indirizzo e carta).
+async function shownPageNote(page, trigger) {
+  const shown = await readShownPage(page, { placeOrder: PLACE_ORDER_SELECTOR, robot: CONTINUE_SHOPPING });
+  if (!shown) return '';
+  if (shown.captcha) return ' Amazon ha chiesto un CAPTCHA (controllo anti-robot): aprilo da noVNC e risolvilo.';
+  if (shown.robot) return ' Amazon ha mostrato la pagina "Continua con gli acquisti" (controllo anti-robot).';
+  // Niente nome dell'account né numeri lunghi (ordini, ultime cifre di una carta).
+  const quote = (text) => `«${withoutAccountName(text, trigger).replace(/\d{3,}/g, '…')}»`;
+  const address = shown.path.replace(/\/p-[\d-]+/g, '/…').replace(/\d{6,}/g, '…').slice(0, 80);
+  const parts = [shown.cart ? 'è rimasto sul carrello' : `ha mostrato la pagina ${quote(shown.heading || shown.title || 'senza titolo')} (${address})`];
+  if (shown.alerts.length) parts.push(`${shown.alerts.length > 1 ? 'avvisi' : 'avviso'}: ${shown.alerts.map(quote).join(', ')}`);
+  if (shown.buttons.length && !shown.cart) parts.push(`pulsanti: ${shown.buttons.map(quote).join(', ')}`);
+  if (shown.hiddenFinal) parts.push('il pulsante finale è nella pagina ma non si vede');
+  if (shown.loading) parts.push('la pagina stava ancora caricando');
+  return ` Amazon ${parts.join('; ')}.`;
 }
 
 // Pulsante che invia l'ordine, solo nel riepilogo del checkout. Null se la pagina non ce l'ha.
